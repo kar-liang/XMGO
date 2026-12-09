@@ -275,6 +275,16 @@ final class PlayerEngine {
     /// batch; see PlaybackSettings.swift). Nil = no recommendations.
     @ObservationIgnored var skipRecommendationProvider: SkipRecommendationProviding?
 
+    /// Queue cross-page completion (batch 5b addition): when playback
+    /// reaches the end of the loaded queue, the engine asks this closure
+    /// for the next page of tracks (owned by AlbumView's pager). Returning
+    /// nil/empty means the catalogue is exhausted and the engine falls
+    /// back to its normal end-of-queue behaviour. Cleared whenever a new
+    /// queue is started via play(tracks:...) — the caller that owns the
+    /// catalogue re-installs it right after starting playback.
+    @ObservationIgnored var queueExtender: (@MainActor () async -> [Track]?)?
+    @ObservationIgnored private var queueExtensionInFlight = false
+
     // Playback internals.
     @ObservationIgnored private let player = AVPlayer()
     @ObservationIgnored private let policy: PlaybackPolicy
@@ -384,6 +394,7 @@ final class PlayerEngine {
     func play(tracks: [Track], startIndex: Int = 0,
               sourceAlbumId: String = "", source: String? = nil) {
         guard !tracks.isEmpty else { return }
+        queueExtender = nil
         saveProgressForCurrent()
         let clampedIndex = min(max(startIndex, 0), tracks.count - 1)
         queue = PlaybackQueue(
@@ -524,6 +535,10 @@ final class PlayerEngine {
             advanceOrder()
         default:
             if !advanceSequential() {
+                if queueExtender != nil {
+                    extendQueueAtBoundary(fromFinish: false)
+                    return
+                }
                 wantsPlayback = false
                 player.pause()
                 state = .paused
@@ -816,6 +831,16 @@ final class PlayerEngine {
         if settings.autoNext, advanceSequential() {
             return
         }
+        if settings.autoNext, queueExtender != nil {
+            extendQueueAtBoundary(fromFinish: true)
+            return
+        }
+        concludeAtQueueEnd()
+    }
+
+    /// Shared end-of-queue landing (also used when a queue extension
+    /// fetch comes back empty).
+    private func concludeAtQueueEnd() {
         wantsPlayback = false
         player.pause()
         state = .ended
@@ -824,6 +849,48 @@ final class PlayerEngine {
             statusMessage = "已听到最新一集"
         }
         updateNowPlaying()
+    }
+
+    /// Appends tracks to the live queue, dropping ones already present
+    /// (the album page's own scrolling may have fetched the same page).
+    func appendToQueue(_ newTracks: [Track]) {
+        let known = Set(queue.tracks.map(\.id))
+        let fresh = newTracks.filter { !known.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        let room = xmlyMaxQueueTracks - queue.tracks.count
+        guard room > 0 else { return }
+        queue.tracks.append(contentsOf: fresh.prefix(room))
+        persistSession()
+    }
+
+    /// Asks queueExtender for the next catalogue page at a boundary.
+    /// On success playback advances into the appended tracks; on
+    /// exhaustion it lands exactly like the pre-5b engine did.
+    private func extendQueueAtBoundary(fromFinish: Bool) {
+        guard let queueExtender, !queueExtensionInFlight else { return }
+        queueExtensionInFlight = true
+        if fromFinish { isBuffering = true }
+        Task { [weak self] in
+            let more = await queueExtender()
+            guard let self else { return }
+            self.queueExtensionInFlight = false
+            self.isBuffering = false
+            let before = self.queue.tracks.count
+            if let more, !more.isEmpty {
+                self.appendToQueue(more)
+            }
+            if self.queue.tracks.count > before {
+                _ = self.advanceSequential()
+            } else if fromFinish {
+                self.concludeAtQueueEnd()
+            } else {
+                self.wantsPlayback = false
+                self.player.pause()
+                self.state = .paused
+                self.statusMessage = "已听到最新一集"
+                self.updateNowPlaying()
+            }
+        }
     }
 
     @discardableResult
