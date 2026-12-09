@@ -425,7 +425,8 @@ final class XmlyComments {
     /// Upstream `delete`: own comments only (checked locally first,
     /// exactly like upstream).
     func delete(trackId: String, comment: TrackComment) async throws {
-        if comment.uid.isEmpty || comment.uid != (try requireUid()) {
+        let ownUid = try requireUid()
+        if comment.uid.isEmpty || comment.uid != ownUid {
             throw XmlyException(code: "permission_denied",
                                 message: "只能删除当前账号自己的评论",
                                 definitive: true)
