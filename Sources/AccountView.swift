@@ -219,7 +219,9 @@ struct AccountView: View {
 /// decodes; the placeholder stands in while loading and after every
 /// candidate has failed. A manual sequential load (instead of nested
 /// AsyncImage phases) keeps the fallback chain trivially ordered.
-private struct AvatarImageView: View {
+/// Shared (not private) since batch 15: the home toolbar's account
+/// entry renders the same candidate chain at 32pt.
+struct AvatarImageView: View {
     let urls: [URL]
 
     @State private var image: UIImage?

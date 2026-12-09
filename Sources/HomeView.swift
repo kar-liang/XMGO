@@ -24,6 +24,12 @@ import SwiftUI
 // store, loadIfNeeded() is a no-op once the feed exists, so the page
 // only ever reloads on pull-to-refresh — or when the account
 // identity changes, since the feed is personalised per account.
+//
+// Batch 15: the toolbar account entry shows the user's round avatar
+// once the profile is fetched (the account page proved the avatar
+// itself loads fine — the home entry just never rendered it). The
+// view nudges refreshProfile() when logged in without a profile;
+// that fetch is independent of the feed and never reloads it.
 
 /// Process-lifetime home feed state (batch 14). Loads the default
 /// channel's recommendation feed once; afterwards only refresh()
@@ -134,13 +140,12 @@ struct HomeView: View {
                             showLogin = true
                         }
                     } label: {
-                        Label(
-                            accountStore.isLoggedIn
-                                ? (accountStore.profile?.nickname ?? "已登录")
-                                : "登录",
-                            systemImage: accountStore.isLoggedIn
-                                ? "person.crop.circle.fill" : "person.crop.circle")
+                        accountButtonLabel
                     }
+                    .accessibilityLabel(
+                        accountStore.isLoggedIn
+                            ? (accountStore.profile?.nickname ?? "账号")
+                            : "登录")
                 }
             }
             .sheet(isPresented: $showLogin) {
@@ -153,6 +158,42 @@ struct HomeView: View {
             // loadIfNeeded itself notices the identity change when
             // the view next appears, and does nothing otherwise.
             .task { await feed.loadIfNeeded(services: services) }
+            // Batch 15: the toolbar account entry shows the avatar
+            // once the profile is in; fetch it here if the account
+            // page hasn't already (refreshProfile no-ops logged out
+            // and swallows failures). This touches ONLY the profile
+            // — the feed keeps its batch-14 rule (pull-to-refresh
+            // or identity change only) and is never reloaded from
+            // here.
+            .task {
+                if accountStore.isLoggedIn, accountStore.profile == nil {
+                    await accountStore.refreshProfile()
+                }
+            }
+        }
+    }
+
+    /// Toolbar account entry (batch 15): once the profile has been
+    /// fetched and carries avatar candidates, the entry is the
+    /// user's own round avatar (32pt, the same candidate-fallback
+    /// chain as the account page). Before that — logged out, or
+    /// logged in with no profile / no avatar on the account — it
+    /// keeps the previous generic person-symbol label.
+    @ViewBuilder
+    private var accountButtonLabel: some View {
+        if accountStore.isLoggedIn,
+           let candidates = accountStore.profile?.avatarCandidates,
+           !candidates.isEmpty {
+            AvatarImageView(urls: candidates)
+                .frame(width: 32, height: 32)
+                .clipShape(Circle())
+        } else {
+            Label(
+                accountStore.isLoggedIn
+                    ? (accountStore.profile?.nickname ?? "已登录")
+                    : "登录",
+                systemImage: accountStore.isLoggedIn
+                    ? "person.crop.circle.fill" : "person.crop.circle")
         }
     }
 

@@ -30,6 +30,10 @@ import SwiftUI
 /// - The queue is no longer a sheet: it morphs in place — the cover
 ///   shrinks (matchedGeometryEffect) into a compact header and the
 ///   queue list fades in below it, transport staying put.
+///
+/// Batch 15 (0.4.2): the spacing system is rebuilt around a single
+/// inter-block gap (see Layout below) with the leftover space split
+/// evenly above and below the block column.
 
 func formatPlaybackTime(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
@@ -472,36 +476,30 @@ struct PlayerView: View {
 
     // MARK: Main page (cover state ⇄ queue state, batch 11 morph)
 
-    /// Batch 13 spacing scale: one rhythm for the whole page. Every
-    /// inter-row gap comes from this table instead of the ad-hoc
-    /// paddings the rows accumulated batch over batch. There is
-    /// exactly ONE flexible gap in the normal state. Batch 14 moved
-    /// it: it used to sit between the cover and the title, where on
-    /// tall screens it stretched until the title floated far below
-    /// the artwork; it now sits between the grabber and the cover
-    /// (topGap is its floor), and cover → title is a fixed step like
-    /// every other row. In the queue state the list itself is the
-    /// flexible element, so no spacer is needed there. All values
-    /// sit in the 16–28 band except the small fixed ones noted
-    /// inline.
+    /// Batch 15 spacing system (replaces the batch 13/14 table):
+    /// the page is a column of six blocks — cover, title,
+    /// progress (slider + time row), transport, volume row,
+    /// bottom icon row — and EVERY gap between two blocks is the
+    /// same constant, `blockGap`. There are no other inter-block
+    /// constants left. Whatever vertical space the blocks don't
+    /// use is split evenly by two plain `Spacer()`s, one directly
+    /// under the grabber and one directly under the bottom icon
+    /// row, so the whitespace above the cover equals the
+    /// whitespace below the bottom row (the grabber strip itself
+    /// is fixed and not counted). Batch 13/14 put the single
+    /// flexible gap first between cover and title, then above the
+    /// cover; both left the lower blocks crowded at uneven steps
+    /// while the top ballooned — equal spacers plus one uniform
+    /// step is the fix. Block-internal micro-gaps (progress slider
+    /// → time row 6pt, title → subtitle 4pt, the status line's own
+    /// top padding, …) are inside the blocks and are NOT part of
+    /// this scale. In the queue state the list is the flexible
+    /// element (no spacers), but the same blockGap separates
+    /// grabber → header, header → list title, list → progress and
+    /// every block below it.
     private enum Layout {
-        /// Grabber → cover: the single flexible gap's floor (the
-        /// queue header keeps this as a fixed top padding).
-        static let topGap: CGFloat = 8
-        /// Cover → title (fixed since batch 14).
-        static let coverToTitle: CGFloat = 28
-        /// Title block → progress bar.
-        static let titleToProgress: CGFloat = 24
-        /// Time row → transport keys.
-        static let timeToTransport: CGFloat = 16
-        /// Transport keys → volume row.
-        static let transportToVolume: CGFloat = 20
-        /// Volume row → bottom icon row (fixed).
-        static let volumeToBottom: CGFloat = 20
-        /// Bottom icon row → screen edge.
-        static let bottomInset: CGFloat = 12
-        /// Queue header title row → list section title.
-        static let headerToList: CGFloat = 16
+        /// The page's one and only inter-block gap.
+        static let blockGap: CGFloat = 26
     }
 
     private func playerPage(track: Track) -> some View {
@@ -514,29 +512,32 @@ struct PlayerView: View {
                     queueList
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 } else {
-                    // Batch 14: the page's one flexible gap lives
-                    // here, above the cover; cover → title below is
-                    // the fixed Layout.coverToTitle step.
-                    Spacer(minLength: Layout.topGap)
-                    bigCover(track: track, side: side)
+                    // Batch 15: two plain Spacers of equal weight —
+                    // this one under the grabber and its twin under
+                    // the bottom row (below) — split the leftover
+                    // height evenly, so the top and bottom
+                    // whitespace match. Every block gap in between
+                    // is the fixed Layout.blockGap step.
                     Spacer()
-                        .frame(height: Layout.coverToTitle)
+                    bigCover(track: track, side: side)
                     titleRow(track: track)
+                        .padding(.top, Layout.blockGap)
                         .transition(.opacity)
                 }
                 progressSection
-                    .padding(.top, Layout.titleToProgress)
+                    .padding(.top, Layout.blockGap)
                 transportSection
-                    .padding(.top, Layout.timeToTransport)
+                    .padding(.top, Layout.blockGap)
                 volumeRow
-                    .padding(.top, Layout.transportToVolume)
+                    .padding(.top, Layout.blockGap)
                 statusArea
-                Spacer()
-                    .frame(height: Layout.volumeToBottom)
                 bottomBar
+                    .padding(.top, Layout.blockGap)
+                if !showQueue {
+                    Spacer()
+                }
             }
             .padding(.horizontal, 28)
-            .padding(.bottom, Layout.bottomInset)
             .frame(width: geometry.size.width, height: geometry.size.height)
             .offset(y: pullOffset)
             .animation(.spring(response: 0.45, dampingFraction: 0.85),
@@ -651,7 +652,7 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             overflowMenu
         }
-        .padding(.top, Layout.topGap)
+        .padding(.top, Layout.blockGap)
         .contentShape(Rectangle())
         .gesture(dismissDrag)
     }
@@ -666,7 +667,7 @@ struct PlayerView: View {
                             .foregroundStyle(.white.opacity(0.85))
                         Spacer()
                     }
-                    .padding(.top, Layout.headerToList)
+                    .padding(.top, Layout.blockGap)
                     .padding(.bottom, 4)
                     ForEach(Array(engine.queue.tracks.enumerated()),
                             id: \.element.id) { index, track in
