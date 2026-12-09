@@ -22,9 +22,10 @@ import SwiftUI
 ///   15-second skip buttons, the loop-mode picker and the like button.
 ///   Transport is exactly previous / play-pause / next.
 /// - Bottom row is comments / AirPlay / queue as bare white glyphs.
-/// - The quality badge is a real switcher (panel lists the tiers the
-///   track actually offers); the sleep timer no longer shows a
-///   countdown capsule in the badge slot.
+/// - The quality badge is a real switcher (batch 13: a native Menu
+///   on the badge itself, listing the tiers the track actually
+///   offers); the sleep timer no longer shows a countdown capsule
+///   in the badge slot.
 /// - The queue is no longer a sheet: it morphs in place — the cover
 ///   shrinks (matchedGeometryEffect) into a compact header and the
 ///   queue list fades in below it, transport staying put.
@@ -51,7 +52,7 @@ func xmlyQualityLabel(_ quality: String) -> String {
 }
 
 /// Badge label plus the tier's bitrate ("m4a_128" → 高品质 · 128k),
-/// used in the quality panel where several tiers can share a label.
+/// used in the quality menu where several tiers can share a label.
 func xmlyQualityDetail(_ quality: String) -> String {
     let label = xmlyQualityLabel(quality)
     guard let suffix = quality.split(separator: "_").last,
@@ -269,6 +270,7 @@ private struct AirPlayRoutePicker: UIViewRepresentable {
 
 struct PlayerView: View {
     @Environment(PlayerEngine.self) private var engine
+    @Environment(PlaybackSettingsStore.self) private var settingsStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var panel: Panel?
@@ -283,7 +285,7 @@ struct PlayerView: View {
     @Namespace private var coverNamespace
 
     private enum Panel: String, Identifiable {
-        case speed, sleep, quality, skip
+        case speed, sleep, skip
         var id: String { rawValue }
     }
 
@@ -303,7 +305,6 @@ struct PlayerView: View {
                 switch panel {
                 case .speed: SpeedPanel()
                 case .sleep: SleepPanel()
-                case .quality: QualityPanel()
                 case .skip: SkipPanel()
                 }
             }
@@ -314,10 +315,12 @@ struct PlayerView: View {
             }
             .onAppear {
                 extractor.update(track: engine.currentTrack)
+                engine.refreshAvailableQualities()
             }
             .onChange(of: engine.currentTrack?.id) { _, _ in
                 scrubbing = false
                 extractor.update(track: engine.currentTrack)
+                engine.refreshAvailableQualities()
             }
         }
     }
@@ -352,6 +355,34 @@ struct PlayerView: View {
 
     // MARK: Main page (cover state ⇄ queue state, batch 11 morph)
 
+    /// Batch 13 spacing scale: one rhythm for the whole page. Every
+    /// inter-row gap comes from this table instead of the ad-hoc
+    /// paddings the rows accumulated batch over batch. There is
+    /// exactly ONE flexible gap — between the cover and the title in
+    /// the normal state (coverToTitleMin is its floor; it absorbs
+    /// whatever height taller screens offer, Apple-Music style). In
+    /// the queue state the list itself is the flexible element, so
+    /// no spacer is needed there. All values sit in the 16–28 band
+    /// except the small fixed ones noted inline.
+    private enum Layout {
+        /// Grabber → cover / queue header (small fixed).
+        static let topGap: CGFloat = 8
+        /// Cover → title: the single flexible gap, minimum value.
+        static let coverToTitleMin: CGFloat = 24
+        /// Title block → progress bar.
+        static let titleToProgress: CGFloat = 24
+        /// Time row → transport keys.
+        static let timeToTransport: CGFloat = 16
+        /// Transport keys → volume row.
+        static let transportToVolume: CGFloat = 20
+        /// Volume row → bottom icon row (fixed).
+        static let volumeToBottom: CGFloat = 20
+        /// Bottom icon row → screen edge.
+        static let bottomInset: CGFloat = 12
+        /// Queue header title row → list section title.
+        static let headerToList: CGFloat = 16
+    }
+
     private func playerPage(track: Track) -> some View {
         GeometryReader { geometry in
             let side = min(geometry.size.width - 56, 330)
@@ -362,24 +393,26 @@ struct PlayerView: View {
                     queueList
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 } else {
-                    Spacer(minLength: 12)
+                    Spacer()
+                        .frame(height: Layout.topGap)
                     bigCover(track: track, side: side)
-                    Spacer(minLength: 22)
+                    Spacer(minLength: Layout.coverToTitleMin)
                     titleRow(track: track)
                         .transition(.opacity)
                 }
                 progressSection
-                    .padding(.top, 20)
+                    .padding(.top, Layout.titleToProgress)
                 transportSection
-                    .padding(.top, 12)
+                    .padding(.top, Layout.timeToTransport)
                 volumeRow
-                    .padding(.top, 16)
+                    .padding(.top, Layout.transportToVolume)
                 statusArea
-                Spacer(minLength: 10)
+                Spacer()
+                    .frame(height: Layout.volumeToBottom)
                 bottomBar
             }
             .padding(.horizontal, 28)
-            .padding(.bottom, 12)
+            .padding(.bottom, Layout.bottomInset)
             .frame(width: geometry.size.width, height: geometry.size.height)
             .offset(y: pullOffset)
             .animation(.spring(response: 0.45, dampingFraction: 0.85),
@@ -494,7 +527,7 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             overflowMenu
         }
-        .padding(.top, 10)
+        .padding(.top, Layout.topGap)
         .contentShape(Rectangle())
         .gesture(dismissDrag)
     }
@@ -509,7 +542,7 @@ struct PlayerView: View {
                             .foregroundStyle(.white.opacity(0.85))
                         Spacer()
                     }
-                    .padding(.top, 16)
+                    .padding(.top, Layout.headerToList)
                     .padding(.bottom, 4)
                     ForEach(Array(engine.queue.tracks.enumerated()),
                             id: \.element.id) { index, track in
@@ -649,25 +682,51 @@ struct PlayerView: View {
     /// The centre slot under the progress bar holds only the quality
     /// badge (batch 11: the sleep-timer countdown capsule that used to
     /// alternate here was removed by user decision — timer state lives
-    /// in the "···" menu). The badge is a real switcher now: tapping it
-    /// opens the quality panel. It appears once the current track's
-    /// stream has been resolved.
+    /// in the "···" menu). Batch 13: the badge itself is a native
+    /// SwiftUI Menu — the same pop-up menu style as the title row's
+    /// "···" menu — instead of the batch-11 custom QualityPanel sheet.
+    /// Items are 自动 plus the tiers the current track actually
+    /// offers; the inline Picker gives the current preference the
+    /// system checkmark, and picking a row runs the batch-11 switch
+    /// path (persist preference + re-resolve at the current position,
+    /// see PlayerEngine.setPreferredQuality). The badge appears once
+    /// the current track's stream has been resolved.
     @ViewBuilder
     private var centerBadge: some View {
         if let quality = engine.currentQuality {
-            Button {
-                panel = .quality
+            Menu {
+                Picker("音质", selection: qualitySelection) {
+                    Text("自动（最佳可用）")
+                        .tag(Optional<String>.none)
+                    ForEach(engine.availableQualities, id: \.self) { tier in
+                        Text(xmlyQualityDetail(tier))
+                            .tag(Optional<String>.some(tier))
+                    }
+                }
+                .pickerStyle(.inline)
             } label: {
-                Text(xmlyQualityLabel(quality))
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .glassEffect(.regular, in: Capsule())
+                HStack(spacing: 4) {
+                    Image(systemName: "waveform")
+                        .font(.caption2.weight(.semibold))
+                    Text(xmlyQualityLabel(quality))
+                        .font(.caption2.weight(.medium))
+                }
+                .foregroundStyle(.white.opacity(0.88))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .glassEffect(.regular, in: Capsule())
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("音质：\(xmlyQualityLabel(quality))，点击切换")
         }
+    }
+
+    /// Menu selection for the quality badge: reads the persisted
+    /// preference, writes through the engine so a change re-resolves
+    /// the playing track immediately (batch 11 semantics).
+    private var qualitySelection: Binding<String?> {
+        Binding(
+            get: { settingsStore.global.preferredQuality },
+            set: { engine.setPreferredQuality($0) })
     }
 
     /// Batch 11: exactly three transport keys, MeloX layout — the
@@ -947,70 +1006,9 @@ private struct SleepPanel: View {
     }
 }
 
-// MARK: - Quality panel (batch 11)
-
-/// The tier list behind the quality badge. Rows come from
-/// `PlayerEngine.availableQualities` — the tiers the current track's
-/// play-info actually offers — plus an automatic choice. Picking a row
-/// persists the preference and re-resolves the current track at the
-/// current position (see PlayerEngine.setPreferredQuality).
-private struct QualityPanel: View {
-    @Environment(PlayerEngine.self) private var engine
-    @Environment(PlaybackSettingsStore.self) private var settingsStore
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    qualityRow(title: "自动（最佳可用）", quality: nil)
-                    ForEach(engine.availableQualities, id: \.self) { quality in
-                        qualityRow(title: xmlyQualityDetail(quality),
-                                   quality: quality)
-                    }
-                } header: {
-                    Text("本集可用音质")
-                } footer: {
-                    Text("偏好会保存并用于之后每一集；某集没有所选档位时，自动用它能提供的最佳档，徽标显示实际档位。")
-                }
-                if let actual = engine.currentQuality {
-                    Section {
-                        LabeledContent("当前实际音质",
-                                       value: xmlyQualityDetail(actual))
-                    }
-                }
-            }
-            .navigationTitle("音质")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .task {
-                engine.refreshAvailableQualities()
-            }
-        }
-        .presentationDetents([.medium])
-    }
-
-    private func qualityRow(title: String, quality: String?) -> some View {
-        Button {
-            engine.setPreferredQuality(quality)
-            dismiss()
-        } label: {
-            HStack {
-                Text(title)
-                    .foregroundStyle(.primary)
-                Spacer()
-                if settingsStore.global.preferredQuality == quality {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-        }
-    }
-}
+// Batch 13: the batch-11 QualityPanel sheet was deleted — the
+// quality badge in the progress row is a native Menu now (see
+// centerBadge in PlayerView above).
 
 // MARK: - Skip intro/outro panel
 

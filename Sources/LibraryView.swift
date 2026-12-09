@@ -53,19 +53,10 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("我的")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showLogin = !accountStore.isLoggedIn
-                        if accountStore.isLoggedIn {
-                            Task { await reloadCurrent() }
-                        }
-                    } label: {
-                        Image(systemName: accountStore.isLoggedIn
-                              ? "arrow.clockwise" : "person.crop.circle")
-                    }
-                }
-            }
+            // Batch 13: the top-right toolbar button (refresh when
+            // logged in, login when logged out) was removed by user
+            // request. Pull-to-refresh stays in every segment, and
+            // the logged-out guide below keeps its own login button.
             .sheet(isPresented: $showLogin) {
                 LoginView(store: accountStore)
             }
