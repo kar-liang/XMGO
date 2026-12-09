@@ -1,14 +1,32 @@
 import SwiftUI
 
-// MARK: - Comments UI (phase 2 batch 1)
+// MARK: - Comments UI (phase 2 batch 1; MeloX-style cards batch 21)
 //
 // TrackCommentsView: one track's comment list (paged, default order —
-// upstream's load has no sort switch), with like/unlike, own-comment
-// deletion, and a composer. Upstream's create endpoint takes no parent
+// upstream's load has no sort switch), with like/unlike and
+// own-comment deletion. Upstream's create endpoint takes no parent
 // id, so replies are a read-only paged list (TrackCommentRepliesView),
 // exactly like upstream's panel. AlbumReviewsView /
 // AlbumReviewRepliesView are the album-side reads (upstream has no
-// review composer at all).
+// review composer at all) and keep their original list layout —
+// batch 21 item 6 restyles only the track comments.
+//
+// Batch 21 (item 6) layout, modelled on MeloX's comment sheet: a
+// light-grey page (systemGroupedBackground) holding white 24pt-radius
+// cards. The page carries its own header — centred title + a round
+// ✕ close button (main list) or a round back chevron (replies) — so
+// the system navigation bar is hidden in both containers this view
+// can land in (push today, sheet after the PlayerView switch); the
+// buttons call `dismiss()`, which pops a pushed page and closes a
+// sheet alike. Under the header: a card with the current track
+// (cover + episode title + album / anchor), then the section title,
+// then every comment inside ONE white card — round avatar, grey
+// nickname above black content, a meta line with the date on the
+// left and the like button on the right, and hairline dividers that
+// start at the content edge instead of crossing the avatar.
+//
+// Read-only is a standing rule: there is deliberately no composer
+// and no reply input anywhere in this file.
 //
 // Comment content renders as plain text: upstream swaps `[呵呵]`-style
 // bracketed tokens for CDN gif images and falls back to the bracketed
@@ -16,49 +34,147 @@ import SwiftUI
 // XmlyComments.swift's header note).
 //
 // Logged-out users can read everything (the reads are anonymous or
-// account-optional upstream); writing actions swap the composer for a
-// login guide instead of erroring, per the batch brief.
+// account-optional upstream); writing actions (like) route to the
+// login sheet instead of erroring, per the batch brief. Deleting an
+// own comment moved from List swipe-actions to the row's context
+// menu when the List became a card-based ScrollView.
+
+// MARK: - Shared MeloX-style chrome
+
+private enum CommentsStyle {
+    static let cardRadius: CGFloat = 24
+    static let cardPadding: CGFloat = 16
+    static let avatarSize: CGFloat = 44
+    static let avatarSpacing: CGFloat = 12
+    /// Hairline dividers start where the comment text starts:
+    /// card padding + avatar + avatar-to-text spacing.
+    static var dividerLeading: CGFloat {
+        cardPadding + avatarSize + avatarSpacing
+    }
+}
+
+/// Centred-title header with a round white button: ✕ (close) on the
+/// main comment page, a back chevron on the replies page.
+private struct CommentsHeader: View {
+    let title: String
+    var showsBack = false
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ZStack {
+            Text(title)
+                .font(.headline)
+            HStack {
+                if showsBack {
+                    headerButton(systemImage: "chevron.left")
+                }
+                Spacer()
+                if !showsBack {
+                    headerButton(systemImage: "xmark")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func headerButton(systemImage: String) -> some View {
+        Button(action: onDismiss) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .background(Color.white, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showsBack ? "返回" : "关闭")
+    }
+}
+
+private struct CommentSectionTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 17, weight: .bold))
+            .padding(.leading, 4)
+    }
+}
+
+/// Round comment avatar (the shared candidate-fallback view from the
+/// account page, clipped to a circle at the MeloX row size).
+private struct CommentAvatar: View {
+    let url: URL?
+
+    var body: some View {
+        AvatarImageView(urls: url.map { [$0] } ?? [])
+            .frame(width: CommentsStyle.avatarSize,
+                   height: CommentsStyle.avatarSize)
+            .clipShape(Circle())
+    }
+}
 
 // MARK: Track comment row
 
+/// One comment inside the white card: round avatar on the left; on
+/// the right a grey nickname line (with the "回复 X" hint when the
+/// comment answers someone), the content in black, and a meta line —
+/// date on the left, like icon + count on the right. When
+/// `repliesTrack` is set and the comment has replies, the meta line
+/// also carries the "N 条回复" link (a small text link, so the like
+/// button keeps its own taps — the reason the old List layout hung
+/// the link off a side chevron).
 private struct TrackCommentRow: View {
     let comment: TrackComment
+    var repliesTrack: Track? = nil
     var onLike: () -> Void
+
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            CoverImage(url: comment.avatarUrl, size: 36)
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .top, spacing: CommentsStyle.avatarSpacing) {
+            CommentAvatar(url: comment.avatarUrl)
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(comment.author)
-                        .font(.caption.weight(.medium))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if !comment.parentAuthor.isEmpty {
                         Text("回复 \(comment.parentAuthor)")
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
                 Text(comment.content)
-                    .font(.subheadline)
-                HStack(spacing: 14) {
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                HStack(spacing: 10) {
                     Text(comment.createdAt)
+                    if let repliesTrack, comment.replyCount > 0 {
+                        NavigationLink {
+                            TrackCommentRepliesView(
+                                track: repliesTrack, rootComment: comment)
+                        } label: {
+                            Text("\(comment.replyCount) 条回复")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 8)
                     Button(action: onLike) {
-                        Label("\(comment.likes)",
-                              systemImage: comment.liked
+                        HStack(spacing: 4) {
+                            Image(systemName: comment.liked
                                 ? "hand.thumbsup.fill" : "hand.thumbsup")
-                        .labelStyle(.titleAndIcon)
+                            Text("\(comment.likes)")
+                        }
+                        .foregroundStyle(
+                            comment.liked ? Color.accentColor : .secondary)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(comment.liked ? Color.accentColor : .secondary)
-                    if comment.replyCount > 0 {
-                        Text("\(comment.replyCount) 条回复")
-                    }
                 }
-                .font(.caption2)
+                .font(.caption)
                 .foregroundStyle(.secondary)
+                .padding(.top, 2)
             }
-            Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
     }
@@ -69,10 +185,12 @@ private struct TrackCommentRow: View {
 struct TrackCommentsView: View {
     @Environment(AppServices.self) private var services
     @EnvironmentObject private var accountStore: AccountStore
+    @Environment(\.dismiss) private var dismiss
 
     let track: Track
 
     @State private var comments: [TrackComment] = []
+    @State private var total = 0
     @State private var page = 0
     @State private var hasMore = false
     @State private var isLoading = false
@@ -84,87 +202,134 @@ struct TrackCommentsView: View {
     private var myUid: String? { accountStore.credentials?.uid }
 
     var body: some View {
-        Group {
-            if comments.isEmpty, isLoading {
-                ProgressView("加载中…")
-            } else if comments.isEmpty, let errorText {
-                ErrorRetryView(message: errorText) {
-                    Task { await reload() }
-                }
-            } else {
-                List {
-                    if let statusText {
-                        Text(statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .listRowSeparator(.hidden)
-                    }
-                    if comments.isEmpty {
-                        ContentUnavailableView(
-                            "暂无评论", systemImage: "text.bubble",
-                            description: Text("来发表第一条评论吧。"))
-                        .listRowSeparator(.hidden)
-                    }
-                    ForEach(comments) { comment in
-                        row(comment)
-                    }
-                    if isPaging || !hasMore {
-                        if !comments.isEmpty {
-                            PagingFooterView(isLoading: isPaging, hasMore: hasMore)
+        ZStack {
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                CommentsHeader(title: "评论") { dismiss() }
+                Group {
+                    if comments.isEmpty, isLoading {
+                        ProgressView("加载中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if comments.isEmpty, let errorText {
+                        ErrorRetryView(message: errorText) {
+                            Task { await reload() }
                         }
+                    } else {
+                        commentList
                     }
                 }
-                .listStyle(.plain)
-                .refreshable { await reload() }
             }
         }
-        .navigationTitle("评论")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showLogin) {
             LoginView(store: accountStore)
         }
         .task { await reload() }
     }
 
-    @ViewBuilder
-    private func row(_ comment: TrackComment) -> some View {
-        // The replies page hangs off a trailing chevron link instead of
-        // wrapping the whole row: a Button inside a NavigationLink label
-        // (the like button) does not receive taps reliably.
-        HStack(spacing: 4) {
-            TrackCommentRow(comment: comment) {
-                Task { await toggleLike(comment) }
-            }
-            if comment.replyCount > 0 {
-                NavigationLink {
-                    TrackCommentRepliesView(track: track, rootComment: comment)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+    private var commentList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                trackCard
+                if let statusText {
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
                 }
-                .buttonStyle(.plain)
+                CommentSectionTitle(text: sectionTitle)
+                if comments.isEmpty {
+                    emptyCard
+                } else {
+                    commentsCard
+                }
+                if !comments.isEmpty {
+                    PagingFooterView(isLoading: isPaging, hasMore: hasMore)
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 24)
         }
-        .onAppear {
-            if comment.id == comments.last?.id {
-                Task { await loadMore() }
-            }
-        }
-        .swipeActions(edge: .trailing) {
-            deleteAction(comment)
-        }
+        .refreshable { await reload() }
     }
 
-    @ViewBuilder
-    private func deleteAction(_ comment: TrackComment) -> some View {
-        if accountStore.isLoggedIn, let myUid, comment.uid == myUid {
-            Button(role: .destructive) {
-                Task { await delete(comment) }
-            } label: {
-                Label("删除", systemImage: "trash")
+    private var sectionTitle: String {
+        total > 0 ? "全部评论 \(total)" : "全部评论"
+    }
+
+    /// The current episode, MeloX's under-title card: cover thumb,
+    /// episode title, album / anchor line.
+    private var trackCard: some View {
+        HStack(spacing: 12) {
+            CoverImage(url: track.coverUrl, size: 54)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                Text(trackSubline)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white,
+                    in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
+    }
+
+    private var trackSubline: String {
+        let parts = [track.album, track.artist].filter { !$0.isEmpty }
+        return parts.isEmpty ? "喜马拉雅" : parts.joined(separator: " · ")
+    }
+
+    private var emptyCard: some View {
+        ContentUnavailableView(
+            "暂无评论", systemImage: "text.bubble",
+            description: Text("这集还没有评论。"))
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.white,
+                    in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
+    }
+
+    /// All comments in ONE white card, hairline dividers starting at
+    /// the text edge (never crossing the avatar).
+    private var commentsCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
+                if index > 0 {
+                    Divider()
+                        .padding(.leading, CommentsStyle.dividerLeading)
+                        .padding(.trailing, CommentsStyle.cardPadding)
+                }
+                TrackCommentRow(comment: comment, repliesTrack: track) {
+                    Task { await toggleLike(comment) }
+                }
+                .padding(.horizontal, CommentsStyle.cardPadding)
+                .padding(.vertical, 14)
+                .onAppear {
+                    if comment.id == comments.last?.id {
+                        Task { await loadMore() }
+                    }
+                }
+                .contextMenu {
+                    if accountStore.isLoggedIn, let myUid,
+                       comment.uid == myUid {
+                        Button(role: .destructive) {
+                            Task { await delete(comment) }
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
             }
         }
+        .background(Color.white,
+                    in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
     }
 
     // MARK: actions
@@ -209,6 +374,7 @@ struct TrackCommentsView: View {
             let result = try await services.comments().load(
                 trackId: track.number, page: 1)
             comments = result.comments
+            total = result.total
             page = 1
             hasMore = result.hasMore
             errorText = nil
@@ -226,6 +392,7 @@ struct TrackCommentsView: View {
                 trackId: track.number, page: page + 1)
             let known = Set(comments.map(\.id))
             comments.append(contentsOf: result.comments.filter { !known.contains($0.id) })
+            total = result.total
             page += 1
             hasMore = result.hasMore
         } catch { }
@@ -242,6 +409,7 @@ struct TrackCommentsView: View {
 struct TrackCommentRepliesView: View {
     @Environment(AppServices.self) private var services
     @EnvironmentObject private var accountStore: AccountStore
+    @Environment(\.dismiss) private var dismiss
 
     let track: Track
     let rootComment: TrackComment
@@ -263,62 +431,105 @@ struct TrackCommentRepliesView: View {
     }
 
     var body: some View {
-        Group {
-            if replies.isEmpty, isLoading {
-                ProgressView("加载中…")
-            } else if replies.isEmpty, let errorText {
-                ErrorRetryView(message: errorText) {
-                    Task { await reload() }
-                }
-            } else {
-                List {
-                    Section {
-                        TrackCommentRow(comment: root) {
-                            Task { await toggleLikeRoot() }
+        ZStack {
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                CommentsHeader(title: "回复", showsBack: true) { dismiss() }
+                Group {
+                    if replies.isEmpty, isLoading {
+                        ProgressView("加载中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if replies.isEmpty, let errorText {
+                        ErrorRetryView(message: errorText) {
+                            Task { await reload() }
                         }
-                    }
-                    if let statusText {
-                        Text(statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .listRowSeparator(.hidden)
-                    }
-                    ForEach(replies) { reply in
-                        TrackCommentRow(comment: reply) {
-                            Task { await toggleLike(reply) }
-                        }
-                        .onAppear {
-                            if reply.id == replies.last?.id {
-                                Task { await loadMore() }
-                            }
-                        }
-                        .swipeActions(edge: .trailing) {
-                            if accountStore.isLoggedIn,
-                               reply.uid == accountStore.credentials?.uid {
-                                Button(role: .destructive) {
-                                    Task { await delete(reply) }
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                    if isPaging || !hasMore {
-                        if !replies.isEmpty {
-                            PagingFooterView(isLoading: isPaging, hasMore: hasMore)
-                        }
+                    } else {
+                        replyList
                     }
                 }
-                .listStyle(.plain)
-                .refreshable { await reload() }
             }
         }
-        .navigationTitle("回复")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showLogin) {
             LoginView(store: accountStore)
         }
         .task { await reload() }
+    }
+
+    private var replyList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                // The root comment in its own card.
+                TrackCommentRow(comment: root) {
+                    Task { await toggleLikeRoot() }
+                }
+                .padding(.horizontal, CommentsStyle.cardPadding)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white,
+                            in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
+                if let statusText {
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                }
+                CommentSectionTitle(text: "全部回复")
+                if replies.isEmpty {
+                    Text("暂无回复")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 18)
+                        .frame(maxWidth: .infinity)
+                        .background(Color.white,
+                                    in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
+                } else {
+                    repliesCard
+                }
+                if !replies.isEmpty {
+                    PagingFooterView(isLoading: isPaging, hasMore: hasMore)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 24)
+        }
+        .refreshable { await reload() }
+    }
+
+    private var repliesCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(replies.enumerated()), id: \.element.id) { index, reply in
+                if index > 0 {
+                    Divider()
+                        .padding(.leading, CommentsStyle.dividerLeading)
+                        .padding(.trailing, CommentsStyle.cardPadding)
+                }
+                TrackCommentRow(comment: reply) {
+                    Task { await toggleLike(reply) }
+                }
+                .padding(.horizontal, CommentsStyle.cardPadding)
+                .padding(.vertical, 14)
+                .onAppear {
+                    if reply.id == replies.last?.id {
+                        Task { await loadMore() }
+                    }
+                }
+                .contextMenu {
+                    if accountStore.isLoggedIn,
+                       reply.uid == accountStore.credentials?.uid {
+                        Button(role: .destructive) {
+                            Task { await delete(reply) }
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .background(Color.white,
+                    in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
     }
 
     private func toggleLike(_ reply: TrackComment) async {

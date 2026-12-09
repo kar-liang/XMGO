@@ -30,10 +30,20 @@ import SwiftUI
 /// - The queue is no longer a sheet: it morphs in place — the cover
 ///   shrinks (matchedGeometryEffect) into a compact header and the
 ///   queue list fades in below it, transport staying put.
+///   (Superseded by batch 21: page-switch transition, see below.)
 ///
 /// Batch 15 (0.4.2): the spacing system is rebuilt around a single
 /// inter-block gap (see Layout below) with the leftover space split
 /// evenly above and below the block column.
+
+/// Batch 21: pull-to-dismiss offset isolated into PullDragState /
+/// PullOffsetContainer so drag frames no longer rebuild the page
+/// (the jerkiness fix); layout rebuilt to MeloX's source values —
+/// fixed 279pt control block, flexible cover zone, 32pt margins,
+/// play/pause cover breathing 0.74↔1.0 with the start-play pop;
+/// the queue becomes a page switch (cover fades/scales out, list
+/// in, title row shared) instead of the batch-11 matched-geometry
+/// morph; AirPlay moves to the volume row; comments are a sheet.
 
 func formatPlaybackTime(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
@@ -373,6 +383,40 @@ private struct AirPlayRoutePicker: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
+// MARK: - Pull-to-dismiss isolation (batch 21)
+
+/// Holds the pull-down-to-dismiss offset. Batch 21 (item 1): the
+/// drag used to write a @State on PlayerView, so every drag frame
+/// re-evaluated the whole page — including the two UIKit-backed
+/// controls (SystemVolumeSlider, AVRoutePickerView), whose
+/// updateUIView ran per frame; the result was the jerky dismiss
+/// the user reported. The offset now lives in this observable
+/// holder, and the ONLY view that reads it is PullOffsetContainer
+/// below: a drag frame invalidates just that thin wrapper, which
+/// re-applies the offset to its stored, already-built content.
+/// The spring-back on release animates through the same path, and
+/// the ambient background sits inside the content, so background
+/// and page now move together.
+@MainActor
+@Observable
+final class PullDragState {
+    var offset: CGFloat = 0
+}
+
+/// Thin offset wrapper: renders its content unchanged except for
+/// the vertical pull offset. The content is a stored value built
+/// by PlayerView, not a closure re-run here, so offset changes
+/// never rebuild the page tree.
+private struct PullOffsetContainer<Content: View>: View {
+    let state: PullDragState
+    let content: Content
+
+    var body: some View {
+        content
+            .offset(y: state.offset)
+    }
+}
+
 // MARK: - Full player
 
 struct PlayerView: View {
@@ -382,14 +426,18 @@ struct PlayerView: View {
 
     @State private var panel: Panel?
     @State private var showComments = false
-    /// Batch 11: queue shown by morphing this page in place (no sheet).
+    /// Queue shown by switching the cover zone in place (batch 11:
+    /// sheet-less; batch 21: page-switch transition, no morph).
     @State private var showQueue = false
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var extractor = CoverColorExtractor()
-    /// Pull-down-to-dismiss drag offset (batch 11 full-screen page).
-    @State private var pullOffset: CGFloat = 0
-    @Namespace private var coverNamespace
+    /// Pull-down-to-dismiss drag state (batch 11; batch 21 moved
+    /// the offset into an isolated holder — see PullDragState).
+    @State private var pullDrag = PullDragState()
+    /// Cover scale for the MeloX play/pause breathing + start-play
+    /// pop (batch 21): 0.74 paused, 1.0 playing, 1.055 mid-pop.
+    @State private var coverScale: CGFloat = 0.74
 
     private enum Panel: String, Identifiable {
         case speed, sleep, skip
@@ -398,36 +446,52 @@ struct PlayerView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AmbientBackground(
-                    color: extractor.color,
-                    seed: engine.currentTrack?.id ?? "none")
-                if let track = engine.currentTrack {
-                    playerPage(track: track)
-                } else {
-                    emptyState
+            PullOffsetContainer(state: pullDrag, content: pageContent)
+                .sheet(item: $panel) { panel in
+                    switch panel {
+                    case .speed: SpeedPanel()
+                    case .sleep: SleepPanel()
+                    case .skip: SkipPanel()
+                    }
                 }
-            }
-            .sheet(item: $panel) { panel in
-                switch panel {
-                case .speed: SpeedPanel()
-                case .sleep: SleepPanel()
-                case .skip: SkipPanel()
+                // Batch 21 (item 6): comments are presented as a
+                // sheet now, not a navigation push. TrackCommentsView
+                // navigates internally (NavigationLink to the
+                // replies page), so the sheet wraps it in its own
+                // NavigationStack to keep reply browsing working.
+                .sheet(isPresented: $showComments) {
+                    if let track = engine.currentTrack {
+                        NavigationStack {
+                            TrackCommentsView(track: track)
+                        }
+                    }
                 }
-            }
-            .navigationDestination(isPresented: $showComments) {
-                if let track = engine.currentTrack {
-                    TrackCommentsView(track: track)
+                .onAppear {
+                    extractor.update(track: engine.currentTrack)
+                    engine.refreshAvailableQualities()
                 }
-            }
-            .onAppear {
-                extractor.update(track: engine.currentTrack)
-                engine.refreshAvailableQualities()
-            }
-            .onChange(of: engine.currentTrack?.id) { _, _ in
-                scrubbing = false
-                extractor.update(track: engine.currentTrack)
-                engine.refreshAvailableQualities()
+                .onChange(of: engine.currentTrack?.id) { _, _ in
+                    scrubbing = false
+                    extractor.update(track: engine.currentTrack)
+                    engine.refreshAvailableQualities()
+                }
+        }
+    }
+
+    /// The whole page — ambient background + content — built once
+    /// per PlayerView update and handed to PullOffsetContainer as a
+    /// stored value, so pull-drag frames never rebuild it (batch
+    /// 21 item 1). Background and content live in the same stack,
+    /// so the pull offset moves them together.
+    private var pageContent: some View {
+        ZStack {
+            AmbientBackground(
+                color: extractor.color,
+                seed: engine.currentTrack?.id ?? "none")
+            if let track = engine.currentTrack {
+                playerPage(track: track)
+            } else {
+                emptyState
             }
         }
     }
@@ -446,104 +510,166 @@ struct PlayerView: View {
                 let dy = value.translation.height
                 let dx = value.translation.width
                 if dy > 0, dy > abs(dx) * 1.4 {
-                    pullOffset = dy
+                    pullDrag.offset = dy
                 }
             }
             .onEnded { _ in
-                if pullOffset > 110 {
+                if pullDrag.offset > 110 {
                     dismiss()
                 } else {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                        pullOffset = 0
+                        pullDrag.offset = 0
                     }
                 }
             }
     }
 
-    // MARK: Main page (cover state ⇄ queue state, batch 11 morph)
+    // MARK: Main page (cover state ⇄ queue state)
 
-    /// Batch 15 spacing system (replaces the batch 13/14 table):
-    /// the page is a column of six blocks — cover, title,
-    /// progress (slider + time row), transport, volume row,
-    /// bottom icon row — and EVERY gap between two blocks is the
-    /// same constant, `blockGap`. There are no other inter-block
-    /// constants left. Whatever vertical space the blocks don't
-    /// use is split evenly by two plain `Spacer()`s, one directly
-    /// under the grabber and one directly under the bottom icon
-    /// row, so the whitespace above the cover equals the
-    /// whitespace below the bottom row (the grabber strip itself
-    /// is fixed and not counted). Batch 13/14 put the single
-    /// flexible gap first between cover and title, then above the
-    /// cover; both left the lower blocks crowded at uneven steps
-    /// while the top ballooned — equal spacers plus one uniform
-    /// step is the fix. Block-internal micro-gaps (progress slider
-    /// → time row 6pt, title → subtitle 4pt, the status line's own
-    /// top padding, …) are inside the blocks and are NOT part of
-    /// this scale. In the queue state the list is the flexible
-    /// element (no spacers), but the same blockGap separates
-    /// grabber → header, header → list title, list → progress and
-    /// every block below it.
+    /// Batch 21 layout, taken from MeloX's player source values
+    /// (see README batch 21 item 2): NOT an even stack. The bottom
+    /// control block is a fixed `coreHeight` (279); the cover zone
+    /// takes everything above it, with the title row pinned to the
+    /// zone's bottom and the leftover height absorbed by flexible
+    /// spacers around the cover (min 8 above, min 22 below) — that
+    /// elasticity is what produces MeloX's large cover→title gap.
+    /// Page side margins are 32. The cover side follows MeloX's
+    /// formula min(contentWidth + 16, height − coreHeight − 92),
+    /// additionally clamped to the zone height so the title row
+    /// always fits, with a floor for very small screens.
     private enum Layout {
-        /// The page's one and only inter-block gap.
-        static let blockGap: CGFloat = 26
+        static let horizontalPadding: CGFloat = 32
+        /// Grabber strip: 60×5 capsule, 8 top padding, 34 total.
+        static let grabberHeight: CGFloat = 34
+        /// Fixed height of the whole control block:
+        /// progress 52 + 19 + transport 82 + 31 + volume 42
+        /// + 3 + bottom row 50 = 279.
+        static let coreHeight: CGFloat = 279
+        static let bottomPadding: CGFloat = 3
+        static let progressHeight: CGFloat = 52
+        static let progressToTransport: CGFloat = 19
+        static let transportHeight: CGFloat = 82
+        static let transportToVolume: CGFloat = 31
+        static let volumeHeight: CGFloat = 42
+        static let volumeToBottom: CGFloat = 3
+        static let bottomRowHeight: CGFloat = 50
     }
+
+    /// Queue page-switch spring (batch 21 item 7). MeloX keeps the
+    /// cover page and the queue page resident and cross-transitions
+    /// between them with a layered physical spring (MotionSpec
+    /// magnitudes: element durations ~0.35–0.45, bounce ~0.1–0.2)
+    /// instead of morphing the cover into a thumbnail. Ours does
+    /// the same page switch: the cover block scales down slightly
+    /// and fades out, the queue list fades/scales in, and the title
+    /// row stays visible as the shared element between the states.
+    private static let queueSpring =
+        Animation.spring(duration: 0.42, bounce: 0.15)
 
     private func playerPage(track: Track) -> some View {
         GeometryReader { geometry in
-            let side = min(geometry.size.width - 56, 330)
+            let width = geometry.size.width
+            let height = geometry.size.height
+            let contentWidth = width - Layout.horizontalPadding * 2
+            let zoneHeight = max(0, height - Layout.grabberHeight
+                                 - Layout.coreHeight - Layout.bottomPadding)
+            let side = coverSide(contentWidth: contentWidth,
+                                 height: height, zoneHeight: zoneHeight)
             VStack(spacing: 0) {
                 dragHandle
-                if showQueue {
-                    queueHeader(track: track)
-                    queueList
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                } else {
-                    // Batch 15: two plain Spacers of equal weight —
-                    // this one under the grabber and its twin under
-                    // the bottom row (below) — split the leftover
-                    // height evenly, so the top and bottom
-                    // whitespace match. Every block gap in between
-                    // is the fixed Layout.blockGap step.
-                    Spacer()
-                    bigCover(track: track, side: side)
-                    titleRow(track: track)
-                        .padding(.top, Layout.blockGap)
-                        .transition(.opacity)
-                }
-                progressSection
-                    .padding(.top, Layout.blockGap)
-                transportSection
-                    .padding(.top, Layout.blockGap)
-                volumeRow
-                    .padding(.top, Layout.blockGap)
-                statusArea
-                bottomBar
-                    .padding(.top, Layout.blockGap)
-                if !showQueue {
-                    Spacer()
-                }
+                coverZone(track: track, height: zoneHeight, side: side)
+                controlBlock
             }
-            .padding(.horizontal, 28)
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .offset(y: pullOffset)
-            .animation(.spring(response: 0.45, dampingFraction: 0.85),
-                       value: showQueue)
+            .padding(.horizontal, Layout.horizontalPadding)
+            .frame(width: width, height: height)
         }
+    }
+
+    private func coverSide(contentWidth: CGFloat, height: CGFloat,
+                           zoneHeight: CGFloat) -> CGFloat {
+        let byWidth = contentWidth + 16
+        let byHeight = height - Layout.coreHeight - 92
+        let byZone = zoneHeight - 92
+        return max(120, min(byWidth, byHeight, byZone))
     }
 
     private var dragHandle: some View {
         Capsule()
             .fill(Color.white.opacity(0.35))
-            .frame(width: 38, height: 5)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
+            .frame(width: 60, height: 5)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, minHeight: Layout.grabberHeight,
+                   alignment: .top)
             .contentShape(Rectangle())
             .gesture(dismissDrag)
     }
 
-    /// The cover artwork shared by both morph states; the
-    /// matchedGeometryEffect is what glides it between the large
-    /// centred frame and the compact queue-header frame.
+    /// The zone between the grabber and the control block. Normal
+    /// state: the cover, centred by two flexible spacers, with the
+    /// title row pinned to the zone's bottom. Queue state: the
+    /// queue list takes the cover's place; the title row stays —
+    /// it is the shared element that connects the two states
+    /// (batch 21 item 7).
+    private func coverZone(track: Track, height: CGFloat,
+                           side: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            ZStack {
+                if showQueue {
+                    queueList
+                        .transition(.opacity.combined(
+                            with: .scale(scale: 0.97)))
+                } else {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 8)
+                        bigCover(track: track, side: side)
+                        Spacer(minLength: 22)
+                    }
+                    .transition(.opacity.combined(
+                        with: .scale(scale: 0.94)))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(Self.queueSpring, value: showQueue)
+            titleRow(track: track)
+        }
+        .frame(height: height)
+    }
+
+    /// The fixed-height control block (279 + 3 bottom padding).
+    /// The status line is NOT part of the fixed stack — it floats
+    /// as an overlay above the block, so an error appearing never
+    /// shifts the layout.
+    private var controlBlock: some View {
+        VStack(spacing: 0) {
+            progressSection
+                .frame(height: Layout.progressHeight)
+            transportSection
+                .padding(.top, Layout.progressToTransport)
+                .frame(height: Layout.transportHeight)
+            volumeRow
+                .padding(.top, Layout.transportToVolume)
+                .frame(height: Layout.volumeHeight)
+            bottomBar
+                .padding(.top, Layout.volumeToBottom)
+                .frame(height: Layout.bottomRowHeight)
+        }
+        .padding(.bottom, Layout.bottomPadding)
+        .overlay(alignment: .top) {
+            // Guarded: the capsule background must not render when
+            // there is no status to show.
+            if engine.errorMessage != nil || engine.statusMessage != nil {
+                statusArea
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                    .offset(y: -42)
+            }
+        }
+    }
+
+    /// The big cover artwork (normal state only — the queue state
+    /// no longer shrinks it into a header; batch 21 item 7).
+    /// Corner radius 12 (MeloX).
     private func coverArtwork(track: Track, side: CGFloat) -> some View {
         AsyncImage(url: track.coverUrl) { phase in
             switch phase {
@@ -559,30 +685,55 @@ struct PlayerView: View {
             }
         }
         .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: side * 0.14, style: .continuous))
-        .matchedGeometryEffect(id: "playerCover", in: coverNamespace)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func bigCover(track: Track, side: CGFloat) -> some View {
         coverArtwork(track: track, side: side)
-            .shadow(color: .black.opacity(0.45), radius: 28, x: 0, y: 14)
-            // Apple Music behaviour: full size while playing, shrunk
-            // when paused, spring between the two.
-            .scaleEffect(engine.isPlaying ? 1 : 0.86)
-            .animation(.spring(response: 0.55, dampingFraction: 0.8),
-                       value: engine.isPlaying)
+            // MeloX (batch 21): the shadow follows play state —
+            // deep while playing (0.34 / r26 / y15), soft while
+            // paused (0.18 / r14 / y8) — crossfaded by the same
+            // .smooth that drives the breathing scale below.
+            .shadow(color: .black.opacity(engine.isPlaying ? 0.34 : 0.18),
+                    radius: engine.isPlaying ? 26 : 14,
+                    x: 0, y: engine.isPlaying ? 15 : 8)
+            .scaleEffect(coverScale)
+            .animation(.smooth(duration: 0.48), value: engine.isPlaying)
             .gesture(dismissDrag)
+            .onAppear {
+                coverScale = engine.isPlaying ? 1 : 0.74
+            }
+            .onChange(of: engine.isPlaying) { wasPlaying, isPlaying in
+                if !wasPlaying, isPlaying {
+                    // Start-play pop (MeloX): overshoot to 1.055
+                    // with a fast easeOut, then spring back to 1.0.
+                    // Only on the paused→playing edge.
+                    withAnimation(.easeOut(duration: 0.17)) {
+                        coverScale = 1.055
+                    }
+                    withAnimation(.spring(response: 0.42, bounce: 0.24)
+                        .delay(0.17)) {
+                        coverScale = 1
+                    }
+                } else if wasPlaying, !isPlaying {
+                    withAnimation(.smooth(duration: 0.48)) {
+                        coverScale = 0.74
+                    }
+                }
+            }
     }
 
-    private func titleBlock(track: Track, compact: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    /// Title block (MeloX values, batch 21): title .title3
+    /// semibold, subtitle .title3 at 64% white, 2pt line spacing.
+    private func titleBlock(track: Track) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             Text(track.title)
-                .font(compact ? .headline : .title3.weight(.bold))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
-                .lineLimit(compact ? 1 : 2)
+                .lineLimit(2)
             Text(subtitle(for: track))
-                .font(compact ? .caption : .subheadline)
-                .foregroundStyle(.white.opacity(0.62))
+                .font(.title3)
+                .foregroundStyle(.white.opacity(0.64))
                 .lineLimit(1)
         }
     }
@@ -618,31 +769,29 @@ struct PlayerView: View {
     }
 
     private func titleRow(track: Track) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 14) {
             titleBlock(track: track)
             Spacer(minLength: 8)
             overflowMenu
         }
+        // Batch 21: in the queue state the shared title row is the
+        // page's header surface, so the pull-to-dismiss drag lives
+        // here (the queue list itself has to scroll). In the
+        // normal state the drag stays on the grabber and the cover
+        // only, exactly as before — hence the mask.
+        .gesture(dismissDrag, including: showQueue ? .all : .none)
     }
 
     private var sleepMenuTitle: String {
         engine.sleepRequest == nil ? "定时关闭" : "定时关闭（进行中）"
     }
 
-    // MARK: Queue state (batch 11: in-place morph, no sheet)
+    // MARK: Queue state (batch 21: page switch, no morph)
 
-    private func queueHeader(track: Track) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            coverArtwork(track: track, side: 60)
-            titleBlock(track: track, compact: true)
-            Spacer(minLength: 8)
-            overflowMenu
-        }
-        .padding(.top, Layout.blockGap)
-        .contentShape(Rectangle())
-        .gesture(dismissDrag)
-    }
-
+    /// The queue list fills the cover zone above the shared title
+    /// row. Behaviour is unchanged since batch 11: tap a row to
+    /// jump (the queue stays open), the current track is
+    /// highlighted and kept scrolled into view.
     private var queueList: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -653,7 +802,7 @@ struct PlayerView: View {
                             .foregroundStyle(.white.opacity(0.85))
                         Spacer()
                     }
-                    .padding(.top, Layout.blockGap)
+                    .padding(.top, 12)
                     .padding(.bottom, 4)
                     ForEach(Array(engine.queue.tracks.enumerated()),
                             id: \.element.id) { index, track in
@@ -729,7 +878,7 @@ struct PlayerView: View {
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.6))
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, 32)
     }
 
     private var displayedPosition: Double {
@@ -900,17 +1049,13 @@ struct PlayerView: View {
     }
 
     private var volumeRow: some View {
-        // One strict midline for the whole row (MeloX parity): every
-        // child shares the same fixed 30pt height with center
-        // alignment. Batch 12 achieved that for the glyphs but the
-        // MPVolumeView slider still centred on its own internal
-        // layout and sat off the line; batch 14 replaces it with a
-        // custom UISlider (SystemVolumeSlider) whose track is
-        // centred in its frame by construction, so glyphs and track
-        // now share the midline exactly. Glyph sizes and the muted
-        // white match MeloX (small speaker left, big speaker right).
-        // No AirPlay button here: it lives in the bottom icon row
-        // (batch 11).
+        // One strict midline for the whole row (MeloX parity): the
+        // glyphs and the custom slider (batch 14, SystemVolumeSlider)
+        // share the same fixed 30pt height with center alignment,
+        // so their centres coincide by construction. Batch 21: the
+        // AirPlay picker moves here, to the right end of the volume
+        // row (its MeloX position); the slider keeps the middle.
+        // The row itself is framed to 42 by the control block.
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: "speaker.fill")
                 .font(.system(size: 14))
@@ -920,10 +1065,10 @@ struct PlayerView: View {
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 18))
                 .frame(width: 26, height: 30)
+            AirPlayRoutePicker()
+                .frame(width: 40, height: 40)
         }
-        .frame(height: 30)
         .foregroundStyle(.white.opacity(0.55))
-        .padding(.horizontal, 6)
     }
 
     @ViewBuilder
@@ -937,28 +1082,23 @@ struct PlayerView: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
             }
-            .padding(.top, 14)
         } else if let status = engine.statusMessage {
             Text(status)
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))
-                .padding(.top, 14)
         }
     }
 
-    /// Batch 11 bottom row: exactly three bare white glyphs in MeloX
-    /// order — comments (left) / AirPlay (centre) / queue (right) —
-    /// same size and weight, no glass discs. The single exception is
-    /// the queue button's active state (queue morph open), which uses
-    /// the MeloX filled white disc.
+    /// Bottom row (batch 21): comments on the left, queue on the
+    /// right, nothing in the middle — the AirPlay picker moved up
+    /// to the volume row (MeloX layout). The single exception to
+    /// the bare-glyph look is the queue button's active state
+    /// (queue open), which uses the MeloX filled white disc.
     private var bottomBar: some View {
         HStack(spacing: 0) {
             bareIconButton(systemImage: "text.bubble", label: "评论") {
                 showComments = true
             }
-            Spacer()
-            AirPlayRoutePicker()
-                .frame(width: 44, height: 44)
             Spacer()
             queueButton
         }
