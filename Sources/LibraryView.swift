@@ -83,6 +83,32 @@ struct LibraryView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
+            // Phase 2: the following list is a full page of its own
+            // (AnchorFollowingView); the bookshelf keeps its three
+            // segments untouched and links to it from the top.
+            if let myUid = accountStore.credentials?.uid {
+                NavigationLink {
+                    AnchorFollowingView(uid: myUid)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.2.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text("我关注的主播")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider()
+            }
+
             Picker("书架", selection: $segment) {
                 Text("订阅").tag(0)
                 Text("收藏").tag(1)

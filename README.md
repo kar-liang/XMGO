@@ -405,14 +405,94 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
 
 ### 已知未做（二期项）
 
-- 评论（声音评论/专辑评价）、主播主页与关注、专辑相似推荐与长
-  简介（albumSimilar/albumIntroduction）、订阅动态 updates。
+- 专辑相似推荐与长简介（albumSimilar/albumIntroduction）、订阅
+  动态 updates。（评论与主播已在二期第一批完成，见下。）
 - 完整下载体系（批量/自动下载/转码），一期只有在线播放。
 - 配置备份导入导出、自定义主题色、多账号、听时统计页。
 - setLiked 初始已赞状态（playpage 不回该字段，播放页点赞从未赞
   起算）；会员状态确切字段（等真机抓 homePage 响应后定）。
 - locateTrack 的 sort 与 album() ascending 的对应关系按
   「0=正序」假设接入，待真机用倒序专辑验证。
+
+## 当前进度（第六批 / 二期第一批：评论 + 主播，2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号/语法自检，**未编译
+> 验证**；真编译以 CI 结果为准。本批未用任何真实账号凭据做测试。
+
+已完成：
+
+1. **XmlyComments.swift**（新增）：移植 xmly_comments.dart（866 行）
+   ——声音评论列表/回复列表（两套响应形状与分页/行校验全量照搬，
+   含评论数上限 250 页）、发评论（仅顶级评论：原版 create 无 parent
+   参数，回复只读，与原版一致）、点赞/取消、删自己的评论（本地先
+   验 uid）、专辑评价列表与评价回复（评分汇总、推荐比例、用户徽章、
+   第一页置顶评论、预览回复的引用形特判均照搬）。简化：原版的失败
+   诊断字段转储（日志系统）砍掉，错误码/文案不变；评论表情只显示
+   纯文本——原版把 `[呵呵]` 类括号 token 换成 CDN gif 图、加载失败
+   时回退为括号原文，本批直接用原文形态，表情名→文件映射未移植。
+2. **XmlyAnchor.swift**（新增）：移植 xmly_anchor.dart（756 行）
+   全量——albumAnchor/trackAnchor、profile（登录走移动端主播主页
+   卡片、匿名走 web basic，与原版分流一致）、isFollowing/
+   setFollowing（签名 POST /fans/follow）、albums（登录走移动端
+   12 槽步进卡片、匿名走 web/PC pub 列表）、tracks（welfare 公开
+   接口、总数截断 5000）、following 关注列表，以及 allAlbums/
+   allTracks 全量遍历（_all 的总量一致/去重守卫照搬）。简化：
+   _withAlbumDates 改顺序补日期（原版 4 并发），结果与失败行为
+   不变。
+3. **Models.swift 纯新增**：TrackComment / TrackCommentPage、
+   AlbumReview（+Badge/Reply/Page/RepliesPage）、AnchorProfile /
+   AnchorAlbum / AnchorContentPage（泛型），均为纯数据形状，解析
+   校验在服务文件内（与原版 fromApi 放在 api 文件一致）；未改已有
+   模型语义。
+4. **XmlyClient.swift 白名单纯新增**（无既有条目/签名变更）：
+   - mobile GET：`^/comment-mobile/v1/track/comment/[0-9]+$`、
+     `^/album-comment-mobile/album/comment/list/query/[0-9]+$`、
+     `^/album-comment-mobile/ipad/album/comment/reply/list/query/[0-9]+$`、
+     `^/mobile-user/v3/artist/(?:homepage|album)/ts-[0-9]+$`；
+   - mobile POST：`/comment-mobile/like`、`/comment-mobile/v1/create`、
+     `^/mobile/comment/delete/[0-9]+$`，以及 `/fans/follow`（同时进
+     POST 白名单、signed 允许集、libraryMutationPaths 三处，与原版
+     对该端点的分类完全一致）；
+   - searchOrigin GET：`/revision/track/simple`、
+     `/revision/comment/queryReplies`、`/revision/user/basic`、
+     `/revision/user/pub`、`/revision/user/following`、
+     `/revision/album/v1/simple`；
+   - pcOrigin GET：`/simple-revision-for-pc/user/pub`；
+   - welfare GET：`/m-revision/common/anchor/queryAnchorTracksByPage`。
+5. **UI 接线**：CommentsView.swift（新增）含 TrackCommentsView
+   （列表分页/点赞/发评论/删自己的，回复页 TrackCommentRepliesView
+   只读+点赞+删除；未登录时输入区换成登录引导）、AlbumReviewsView
+   （评分头+热门/最新排序+分页）、AlbumReviewRepliesView；
+   AnchorView.swift（新增）含 AnchorView（资料头/关注按钮/专辑与
+   声音分段）与 AnchorFollowingView。入口：PlayerView 播放页加
+   「评论」入口（匿名可见）；AlbumView 单集行左滑「评论」、控制
+   区加「评价」按钮、头部主播名在 album.anchorUid 存在时可点进
+   AnchorView（专辑详情接口是否稳定带 uid 待真机核对，缺失时为
+   纯文本，与原设计一致）；SearchView 主播结果行改 NavigationLink
+   进 AnchorView；关注列表入口放 LibraryView 顶部（书架三分段是
+   成熟的分页列表区，关注列表是独立整页，挂在顶部做一行入口比
+   塞进 AccountView 设置 sheet 更顺，也不用动三分段状态机）。
+   AppServices 纯新增 comments()/anchor() 两个访问器。
+
+**待真机验证清单**（新增，评论+主播部分）：
+
+- [ ] 发评论是否触发额外风控验证（极验/滑块）：原版 create 只带
+      uid+token，若服务端对第三方客户端发评论另有验证，表现为
+      rejected/permission_denied，需真机发一条确认。
+- [ ] 评论点赞/删除：setLiked 状态回读（liked/likeStatus 字段）、
+      删除后官方 App 侧同步消失；回复列表（web queryReplies）的
+      createAt 字段与分页形状与原版假设一致。
+- [ ] 专辑评价：评分汇总与置顶评论只在第一页出现、热门/最新排序
+      切换、评价回复页 RootComment 回填。
+- [ ] 关注状态回读：isFollowing 的 interact.isFollowed 在移动端
+      主页卡片中的位置与原版一致；setFollowing 后官方 App 侧关注
+      列表可见变化；关注自己的拦截。
+- [ ] 主播页两条资料路径：登录态（移动端卡片）与匿名（web
+      basic）的字段完整度差异；登录态专辑列表 12 槽 offset 分页
+      在长专辑列表主播处不触发 repeated_page。
+- [ ] 专辑页主播入口：album() 返回的 Album.raw 是否带 uid（决定
+      主播名可点与否），不带时需另走 albumAnchor 补查（本批未接，
+      先核对）。
 
 ## 下一批计划（第五批（下）：UI 主线接线，页面级）【已完成，见上】
 
