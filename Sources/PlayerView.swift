@@ -67,8 +67,10 @@ func xmlyQualityDetail(_ quality: String) -> String {
 
 // MARK: - Mini player
 
-/// The real mini player replacing the batch-1 placeholder: cover, title,
-/// play/pause and a thin progress bar inside the floating glass capsule.
+/// The real mini player replacing the batch-1 placeholder: cover, title
+/// and play/pause inside the floating glass capsule. (Batch 17: the
+/// thin progress line along the bottom edge was removed by user
+/// request.)
 struct MiniPlayerView: View {
     @Environment(PlayerEngine.self) private var engine
     var onOpen: () -> Void
@@ -113,17 +115,6 @@ struct MiniPlayerView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .overlay(alignment: .bottom) {
-                GeometryReader { geometry in
-                    Capsule()
-                        .fill(Color.accentColor)
-                        .frame(width: geometry.size.width * progressFraction, height: 2.5)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 3)
-                }
-                .allowsHitTesting(false)
-            }
             // No own glass capsule: this view is hosted in
             // .tabViewBottomAccessory, whose container already provides
             // the Liquid Glass background above the tab bar. A second
@@ -132,11 +123,6 @@ struct MiniPlayerView: View {
             .contentShape(Rectangle())
             .onTapGesture { onOpen() }
         }
-    }
-
-    private var progressFraction: Double {
-        guard engine.duration > 0 else { return 0 }
-        return min(1, max(0, engine.position / engine.duration))
     }
 }
 
@@ -1037,7 +1023,7 @@ private struct SpeedPanel: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("常用倍速") {
+                Section {
                     HStack {
                         ForEach(presets, id: \.self) { preset in
                             Button {
@@ -1050,6 +1036,19 @@ private struct SpeedPanel: View {
                             .tint(abs(engine.effectiveSpeed - preset) < 0.001
                                   ? .accentColor : .gray)
                         }
+                    }
+                } header: {
+                    Text("常用倍速")
+                } footer: {
+                    // Batch 18: speed is per-album now — say so, and say
+                    // when the value on screen is still the inherited
+                    // default rather than this album's own.
+                    if engine.speedAlbumId != nil {
+                        Text(engine.hasAlbumSpeed
+                             ? "倍速按专辑单独保存，只对本专辑生效。"
+                             : "本专辑还没有单独的倍速，正在用默认倍速；在这里改动后只对本专辑生效。")
+                    } else {
+                        Text("当前没有专辑上下文，改动的是默认倍速。")
                     }
                 }
                 Section("自定义（0.5–3×）") {
