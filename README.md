@@ -242,11 +242,123 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
 - [ ] 倍速实时生效与锁屏倍速切换；随机模式不立即重复、上一集走
       历史回溯。
 
-## 下一批计划
+## 当前进度（第五批（上）：内容接口层，2026-12-09）
 
-1. UI 主线接线：首页/发现/书架/搜索/专辑页接真实数据（移植
-   XmlyExperience 的 home/subscriptions/favorites 与 XmlyDiscovery/
-   XmlyBrowse/XmlyRanking、专辑页目录分页），并把专辑页的播放全集
-   与播放器队列跨页补全接上；同时完成第三批遗留的「登录后签名播
-   放」真机验证项。
-2. 首次 CI 出包验证脚手架与前四批代码的编译。
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号/语法自检，**未编译验证**；
+> 真编译以首次 CI 结果为准。本批未用任何真实账号凭据做测试（也没有）。
+
+已完成：
+
+1. **XmlyExperience.swift**（560 行）：移植 xmly_experience.dart 的
+   `channels`、`home`（pageTab / rankingLists 仅默认榜 / feedStream /
+   contentPool 四类模块，分区构建时按 `adInfo` 标记过滤推广卡——与
+   原版 albumSimilar 的标记检查一致）、`subscriptions`、`favorites`
+   （含原版「全零分页 = 空收藏库」特判）、`isFavorite` / `isSubscribed`
+   （收藏全量扫描 / 订阅增量扫描，部分扫描只能确认有、不能确认无）、
+   `setFavorite` / `setSubscribed` / `setLiked`、`trackCounts`
+   （签名 playpage 取 likes/likeCount），以及
+   `albumSkipRecommendation` 真实实现，并以 extension 接上第四批
+   `SkipRecommendationProviding`（失败即 nil）。简化项：会员缓存由
+   原版 Expando 改实例状态、订阅分页的 HMAC 诊断标记砍掉（分页守卫
+   本身保留）。albumSimilar / albumIntroduction / updates 订阅动态
+   后置二期，文件头已注明。
+2. **XmlyDiscovery.swift**（592 行）：xmly_discovery 的分类频道流
+   （`categoryGroups` / `categoryChannels` / `categoryInfo` /
+   `categoryAlbums`，含 CategoryChannelInfo 的维度选择图三件套
+   reachableDimensions / pruneSelections / selectValue）、xmly_browse
+   的 `categories` / `albums`、xmly_ranking 的 `hot`（完整榜单校验，
+   条数对不上即报错不冒充全榜）。rankTabs / rankElements（依赖
+   xmly_anchor 的 AnchorProfile）与 hotWords 后置二期。
+3. **XmlyHistory.swift**（405 行）：xmly_history 的 `records`（nyx
+   历史全量拉取：100/页、≤50 页、按 track 去重取最新、倒序）、
+   `list` 分页、`progress`（云端续播点）、`sync`（MD5 签名的 merge
+   写回，暂无调用方，等 ProgressSink 接线批）、`locateTrack`
+   （专辑内定位某集）。两处与批次简报的出入已核实：locateTrack 原
+   版在 xmly_discovery.dart（PC /play/v1/show），不在
+   xmly_catalogue.dart——后者是中文集数解析/选集工具，本批未移；
+   history 的 `sync` 在原版是写回、拉取是 records/list，一并移了。
+   Dart 的 ArgumentError 在本文件统一映射为 XmlyException。
+4. **Models.swift 纯新增**：HomeChannel / HomeTab / HomeAlbumStats /
+   HomeSection / HomeContent、SubscriptionItem / SubscriptionPage /
+   FavoritePage、DiscoveryPageResult（泛型）、CategoryChannel /
+   CategoryGroup / CategoryDimension / CategoryValue /
+   CategoryChannelInfo、BrowseCategory / BrowseAlbumPage、
+   HistoryRecord / HistoryListPage、CatalogueLocationHint，均注明
+   来源文件，未改已有字段语义。
+5. **XmlyClient.swift 纯新增扩展**（无签名变更）：白名单补上本批端点
+   （lite index / 订阅 rank / user-likes / skipsegment / 五个库写接口
+   POST、PC metadata/rank/play 七条、web 分类/榜单四条、nyx 历史两
+   条，均与原版 `_endpoint` 对照）；attempt 补 collector 源的
+   `Accept: */*` + Lite UA，以及原版库写接口的响应码语义（缺 ret
+   不默认成功、favorite 的 111/-1 与订阅的 791 视为已生效）。
+6. **匿名活体验证（五条全通）**：`tools/api-probe/probe5.py`（原始
+   输出 `results5.json`，结论追加在 `tools/api-probe/RESULTS.md`）：
+   - 首页流：subPages 11 页 → 首频道（推荐，pageId=2）modules 解析
+     出《精彩推荐》1 分区 15 本专辑（匿名样本模块较少，登录态待
+     真机核对；本样本无 adInfo 卡，过滤未被触发）；
+   - 发现：分组 26 个 → 小说组 11 频道 → channel/info 一致性校验
+     过 → 分类专辑本页 60 本 / total 3000；
+   - 热播榜：cluster 定位 typeId=12/clusterId=593/rankId=47，
+     count=97 与实际条数一致；
+   - 分类浏览：本页 20 本 / total 3000；
+   - locateTrack：免费专辑 71762301 首集定位 page 1、index 0。
+   - 账号接口匿名探测（如实记录）：收藏返 HTTP 200 + 全零分页空库
+     形状（服务端不报错，但移植层与原版一致在本地先拦）、订阅
+     HTTP 401（ret=50「请登录」）、历史 HTTP 401。
+
+**待真机验证清单**（新增，内容接口部分）：
+
+- [ ] 登录态首页流：modules 构成与分区/榜单是否比匿名样本丰富，
+      adInfo 推广卡过滤在真实 feed 中生效。
+- [ ] 登录态书架：subscriptions / favorites / history 三列表数据与
+      官方 App 一致；isFavorite / isSubscribed 扫描结果正确。
+- [ ] 写接口：setFavorite / setSubscribed / setLiked 在官方 App 侧
+      可见生效；重复操作命中 111/-1/791 已生效码时不报错。
+- [ ] history sync 写回：播一集后官方 App 历史/续播点更新（随
+      ProgressSink 接线批一起验）。
+
+## 下一批计划（第五批（下）：UI 主线接线，页面级）
+
+数据层已就位（XmlyClient + Experience/Discovery/History +
+PlayerEngine），本批把占位页逐个换成真实页面，服务实例由 App 层
+统一构造并绑定 AccountStore（登录态变化时重建/失效缓存）：
+
+1. **HomeView（首页）**：channels 横向频道条（玻璃胶囊）→ 选中频道
+   home(pageId:tabId:) 分区列表（推荐流专辑卡片行 + 榜单分区样式
+   区分 isRanking）；pageTab 频道内 Tab 切换；下拉刷新；点专辑卡
+   跳 AlbumView；右上角账号入口保留（接已有 LoginView）。
+   空/未登录态：匿名可看（home 不要求登录），不拦。
+2. **DiscoveryView（发现）**：顶部 XmlyRanking.hot 全站热播榜横滑
+   区；分类区二选一主线——PC 频道流（categoryGroups 分组 →
+   categoryChannels 频道 → categoryInfo 维度筛选条
+   （selectValue/pruneSelections 驱动）→ categoryAlbums 分页网格）
+   为主，XmlyBrowse.categories/albums 作为「全部分类」兜底列表；
+   上拉加载下一页（DiscoveryPageResult.hasMore 驱动）。
+3. **SearchView（搜索）**：接已有 XmlyClient.search/searchAlbum
+   （第二批已备），专辑/声音/主播分段结果，点声音直接播放、点
+   专辑跳 AlbumView。
+4. **AlbumView（专辑页）**：封面/标题/主播/简介摘要头 +
+   album() 目录分页（200/页，升降序切换）+ 上拉续页；头部收藏
+   （isFavorite 语义在声音级，专辑级用 isSubscribed +
+   setSubscribed 订阅按钮）；每集行点播（把当前已加载列表交给
+   PlayerEngine.play 并标明专辑上下文）、「播放全集」从第一集起
+   播；**队列跨页补全**：播放器 next 越界时按 AlbumView 提供的
+   页加载回调拉下一页目录（补第四批留的口子）；续播定位：进页时
+   用 XmlyHistory.progress / locateTrack 把上次听到的一集高亮并
+   滚到该行（云端进度，登录态才有）。
+5. **LibraryView（书架）**：未登录显示登录引导（账号接口本地即
+   拦）；登录后三分段——订阅（subscriptions 分页 + 未读数角标，
+   点入 AlbumView）、收藏（favorites 分页，点播）、历史
+   （XmlyHistory.list 分页，显示每集续播进度条，点播时从
+   HistoryRecord.position 续播）；下拉刷新各自失效
+   invalidateLibrary。
+6. **PlayerView 补接**：打开专辑时经 SkipRecommendationProviding
+   注入 XmlyExperience（recommendation 已就绪）；播放页声音的
+   收藏按钮接 setFavorite/isFavorite + trackCounts 显示计数；
+   ProgressSink 真实实现接 XmlyHistory.sync（started/progress/
+   paused/finished 四事件节流上报），同时完成第四批播放器待验
+   清单中依赖进度的项。
+7. **AccountView（账号页）**：在现有 LoginView 基础上补订阅/收藏
+   计数与登出后书架缓存清理（invalidateLibrary + 历史状态复位）。
+8. 首次 CI 出包验证脚手架与前五批代码的编译（仍欠账，UI 批动工
+   前先跑一次，避免错误累积）。

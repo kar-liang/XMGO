@@ -38,11 +38,9 @@ struct RootTabView: View {
         }
         .environment(playerEngine)
         .environment(settingsStore)
-        .safeAreaInset(edge: .bottom) {
+        .tabViewBottomAccessory {
             if playerEngine.hasCurrentTrack {
                 MiniPlayerView { showPlayer = true }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
             }
         }
         .task {

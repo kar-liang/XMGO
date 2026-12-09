@@ -67,8 +67,8 @@ struct MiniPlayerView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .overlay(alignment: .bottom) {
                 GeometryReader { geometry in
                     Capsule()
@@ -80,8 +80,12 @@ struct MiniPlayerView: View {
                 }
                 .allowsHitTesting(false)
             }
-            .glassEffect(.regular, in: Capsule())
-            .contentShape(Capsule())
+            // No own glass capsule: this view is hosted in
+            // .tabViewBottomAccessory, whose container already provides
+            // the Liquid Glass background above the tab bar. A second
+            // capsule here is what overlapped the tab bar in v1.0-3
+            // (when the mini player was a safeAreaInset overlay).
+            .contentShape(Rectangle())
             .onTapGesture { onOpen() }
         }
     }
