@@ -23,7 +23,8 @@ jobs:
           ls -l Assets.xcassets/AppIcon.appiconset/
 
       - name: Set build number
-        run: sed -i '' 's/CURRENT_PROJECT_VERSION: "1"/CURRENT_PROJECT_VERSION: "${{ github.run_number }}"/' project.yml
+        run: |
+          sed -i '' 's/CURRENT_PROJECT_VERSION: "1"/CURRENT_PROJECT_VERSION: "${{ github.run_number }}"/' project.yml
 
       - name: Generate Xcode project
         run: xcodegen generate
