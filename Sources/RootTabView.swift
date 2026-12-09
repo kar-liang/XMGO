@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// App shell: three tabs (首页 / 我的 / 搜索) with the mini player in the
@@ -51,6 +52,11 @@ struct RootTabView: View {
             if playerEngine.hasCurrentTrack {
                 MiniPlayerView { showPlayer = true }
             }
+        }
+        // Batch 10: xmgo://player deep link (Live Activity / Dynamic
+        // Island tap) presents the player sheet, like a MiniPlayer tap.
+        .onReceive(NotificationCenter.default.publisher(for: .xmgoOpenPlayer)) { _ in
+            if playerEngine.hasCurrentTrack { showPlayer = true }
         }
         .task {
             playerEngine.skipRecommendationProvider =
