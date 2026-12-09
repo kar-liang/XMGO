@@ -699,6 +699,88 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
       无多余按钮；播放量在登录/匿名两种状态下的显示口径（登录
       优先总览 playTimes、匿名仅当 payload 带 play 才有）。
 
+## 当前进度（第十批：播放 Live Activity（灵动岛 + 锁屏实时活动），2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号平衡自检、
+> project.yml 过了 YAML 语法校验，**未编译验证**；真编译以 CI
+> 结果为准。本批未用任何真实账号凭据做测试。**预期内风险点**：
+> 新增 Widget 扩展 target 是本批最大的不确定项——XcodeGen 的
+> app-extension / info 生成、扩展嵌入与 CI 无签名打包链路此前从
+> 未在本工程跑过，CI 首跑若在扩展配置处报错，按报错修
+> project.yml 即可，App 本体代码不受影响。
+
+此前只有 MPNowPlayingInfoCenter 系统媒体控制：点灵动岛只能展开
+系统播放控制，进不了 App。本批加 ActivityKit 实时活动：
+
+1. **共享属性**（`Sources/PlaybackActivityAttributes.swift`）：app
+   与扩展双 target 编译。ContentState = 标题 / 主播 / isPlaying /
+   position / duration / updatedAt / qualityLabel；静态属性 =
+   专辑名 + 封面 URL（字符串）。进度模型选**快照 + 视图层自走**：
+   state 只存 updatedAt 时刻的位置，扩展内播放中用
+   timerInterval 进度条（start = updatedAt − position、end =
+   start + duration）自动走字，暂停用静态条——App 侧只在切集与
+   播放/暂停变化时 update，绝不逐秒推送。
+2. **Widget 扩展**（`Widgets/`，bundle id
+   `com.karliang.xmgo.activity`）：`XMGOActivityWidget.swift` 为
+   @main WidgetBundle（只含实时活动，无桌面小组件）；
+   `PlaybackLiveActivity.swift` 为 ActivityConfiguration——锁屏
+   横幅（封面 + 标题/主播/专辑 + 播放态图标 + 进度条），灵动岛
+   expanded（leading 封面 / trailing 音质胶囊或播放态 / center
+   标题+主播 / bottom 进度 + 专辑名 + 播放状态）、compact
+   （封面 + 波形/暂停标）、minimal（封面）。封面用 AsyncImage 直
+   拉 URL（扩展进不了 App 的图片缓存），失败回退波形占位。全区
+   域 `.widgetURL(xmgo://player)`，点任意处进 App 打开播放页。
+3. **工程配置**（project.yml）：新增 `XMGOActivityWidget`
+   target（type: app-extension，Info 由 XcodeGen 按 properties
+   生成、含 NSExtensionPointIdentifier =
+   com.apple.widgetkit-extension）；XMGO app target 加
+   `dependencies: - target: XMGOActivityWidget, embed: true`，
+   扩展随 .app/PlugIns 自动打包，**workflow 未改**。App 的 Info
+   改为 XcodeGen `info:` 显式生成（原 INFOPLIST_KEY_* 无法表达
+   CFBundleURLTypes）：旧键全量平移（显示名 / 场景清单 / 方向 /
+   UIBackgroundModes=audio 等），新增 `NSSupportsLiveActivities:
+   true` 与 `xmgo` URL scheme；app 与扩展两 target 均显式
+   GENERATE_INFOPLIST_FILE: NO 走文件 plist。
+4. **App 侧管理**（`Sources/PlaybackActivity.swift`）：
+   `PlaybackActivityController.shared`，PlayerEngine 只加一行钩子
+   ——apply（新集载入完成 → 新集 request / 同集 update）、play、
+   pause、fireSleep（定时关闭暂停）→ sync；stop、队列播完
+   （concludeAtQueueEnd）→ end。切集换 activity（专辑/封面是静态
+   属性）；end 用 dismissalPolicy .after(30s)（卡片多留 30 秒，
+   期间新播放立即顶替）；进程重启后首个 sync 先清掉上个进程的
+   残留 activity；带 generation 令牌防乱序 Task 覆盖新状态；
+   playing 且时长已知时设 staleDate = 预计播完 + 60s。
+   ActivityAuthorizationInfo 未启用或请求失败一律静默，播放与
+   锁屏系统控制不受影响。App 退后台不结束 activity。NowPlaying
+   .swift 零改动，PlayerEngine 除六处一行钩子外逻辑零改动。
+5. **深链**：XMGOApp 加 `.onOpenURL`——`xmgo://player` 到达时发
+   `Notification.Name.xmgoOpenPlayer` 通知；RootTabView 用
+   onReceive 订阅，复用既有 `showPlayer` 状态拉起播放页 sheet
+   （与点 MiniPlayer 同一条路；无当前曲目时不弹）。
+
+**待真机验证清单**（新增，Live Activity 部分）：
+
+- [ ] 灵动岛：播放后岛上出现 compact 态（封面 + 波形）；长按
+      展开为 expanded 态（封面/音质胶囊/标题主播/进度条齐全，
+      进度自行走字与实际播放对齐）；**点岛任意区域进 App 并
+      拉起播放页**（本批核心目标）；暂停后岛上状态变暂停标、
+      进度停住。
+- [ ] 锁屏横幅：卡片出现且封面加载成功（AsyncImage 直拉），
+      标题/主播/专辑/进度正确；点卡片同样进 App 拉起播放页。
+- [ ] 生命周期：切集后卡片换成新集（封面/专辑随之更新）；队列
+      播完 / 手动 stop 后卡片约 30 秒内消失；杀 App 重开不残留
+      旧卡片；退后台继续播放时卡片不消失。
+- [ ] **LcSign 自签可用性**：签名店证书重签后实时活动能否正常
+      request（描述文件是否影响 Live Activities 授权 /
+      areActivitiesEnabled 是否为 true）——若被禁，表现为播放一
+      切正常但岛上/锁屏无卡片（App 侧静默设计），需真机确认；
+      同时确认系统设置 → XMGO → 实时活动开关存在且已开。
+- [ ] 深链边界：App 被杀时点卡片冷启动，是否也能拉起播放页
+      （onOpenURL 时序）；无当前曲目时点卡片不弹空播放页。
+- [ ] Info 平移回归：改走显式 Info.plist 后，图标、显示名、
+      后台音频（UIBackgroundModes 由 CI PlistBuddy 步骤复核）、
+      竖屏锁定与既往版本一致，无启动异常。
+
 ## 下一批计划（第五批（下）：UI 主线接线，页面级）【已完成，见上】
 
 数据层已就位（XmlyClient + Experience/Discovery/History +
