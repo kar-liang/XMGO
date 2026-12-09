@@ -10,6 +10,11 @@ import Foundation
 // coalesces progress callbacks to 15 s). All failures are swallowed:
 // a sync problem must never disturb playback. Anonymous sessions are
 // skipped (history is an account feature; sync would throw anyway).
+//
+// Batch 19: every report also marks the LibraryStore's history
+// segment dirty — a sync means the official history just gained a
+// record or a newer position, so the 我的-历史 list may be stale.
+// LibraryView revalidates it silently on its next appearance.
 
 final class HistoryProgressSink: ProgressSink, @unchecked Sendable {
     private let services: AppServices
@@ -68,6 +73,7 @@ final class HistoryProgressSink: ProgressSink, @unchecked Sendable {
         Task {
             let loggedIn = await MainActor.run { services.isLoggedIn }
             guard loggedIn else { return }
+            await MainActor.run { services.library.markHistoryDirty() }
             let history = await MainActor.run { try? services.history() }
             guard let history else { return }
             try? await history.sync(

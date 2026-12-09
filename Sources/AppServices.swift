@@ -22,6 +22,24 @@ final class AppServices {
     /// and refresh() from pull-to-refresh.
     let homeFeed = HomeFeedStore()
 
+    /// Batch 19: the 我的 page's three segments (订阅 / 历史 /
+    /// 关注的主播） live here for the same reason — LibraryView is
+    /// rebuilt across tab switches and app re-entries, and its
+    /// view-local @State used to re-fetch every segment each time.
+    /// LibraryStore loads each segment once per account; only
+    /// pull-to-refresh (or the history segment's dirty
+    /// revalidation) fetches again.
+    let library = LibraryStore()
+
+    /// Batch 20: process-lifetime album page cache (LRU, 5 albums).
+    /// AlbumView is rebuilt on every navigation, and its view-local
+    /// state used to re-fetch the album detail and the whole loaded
+    /// catalogue from page 1 every time — including re-entering the
+    /// same album seconds later. The cache keeps a snapshot per
+    /// album so a re-entry renders instantly and only revalidates
+    /// quietly in the background.
+    let albumCache = AlbumCacheStore()
+
     @ObservationIgnored private var identity: String?
     @ObservationIgnored private var client: XmlyClient?
     @ObservationIgnored private var _experience: XmlyExperience?

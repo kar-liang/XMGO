@@ -30,6 +30,16 @@ import SwiftUI
 // itself loads fine — the home entry just never rendered it). The
 // view nudges refreshProfile() when logged in without a profile;
 // that fetch is independent of the feed and never reloads it.
+//
+// Batch 16 (0.4.3): a "now playing" row sits at the top of the feed,
+// above the first section, whenever the engine has a current track:
+// album cover + album title + the current episode's title, with a
+// play/pause toggle on the right. Tapping the row proper posts the
+// same .xmgoOpenPlayer notification the deep link uses, so
+// RootTabView presents the full-screen player through its existing
+// showPlayer path. The row is local playback state, not feed data —
+// it neither triggers nor is affected by the feed's load-once /
+// pull-to-refresh rule.
 
 /// Process-lifetime home feed state (batch 14). Loads the default
 /// channel's recommendation feed once; afterwards only refresh()
@@ -99,6 +109,7 @@ final class HomeFeedStore {
 
 struct HomeView: View {
     @Environment(AppServices.self) private var services
+    @Environment(PlayerEngine.self) private var engine
     @EnvironmentObject private var accountStore: AccountStore
 
     @State private var showLogin = false
@@ -112,6 +123,9 @@ struct HomeView: View {
                 if let content = feed.content {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 28) {
+                            if let track = engine.currentTrack {
+                                nowPlayingRow(track)
+                            }
                             ForEach(Array(content.sections.enumerated()),
                                     id: \.offset) { _, section in
                                 sectionBlock(section)
@@ -195,6 +209,60 @@ struct HomeView: View {
                 systemImage: accountStore.isLoggedIn
                     ? "person.crop.circle.fill" : "person.crop.circle")
         }
+    }
+
+    // MARK: Now playing row (batch 16)
+
+    /// Top-of-feed "now playing" row: the current track's album as
+    /// the subject — square cover, album title, and the episode
+    /// title under it — plus a play/pause toggle at the trailing
+    /// edge. Rendered only while the engine has a current track
+    /// (the same hasCurrentTrack condition the mini player uses, so
+    /// the two never disagree about whether something is loaded);
+    /// with nothing loaded the row simply isn't there. Tapping the
+    /// cover/titles posts .xmgoOpenPlayer, which RootTabView already
+    /// funnels into its showPlayer full-screen cover; the toggle
+    /// button only flips playback and never navigates.
+    private func nowPlayingRow(_ track: Track) -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                // CoverImage's corner radius is size × 0.18 ≈ 10pt
+                // at this size, and it is the same cover source the
+                // mini player and full player render.
+                CoverImage(url: track.coverUrl, size: 54)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.album.isEmpty ? track.title : track.album)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text(track.album.isEmpty ? track.artist : track.title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                NotificationCenter.default.post(
+                    name: .xmgoOpenPlayer, object: nil)
+            }
+            .accessibilityLabel("打开播放器")
+
+            Button {
+                engine.togglePlayPause()
+            } label: {
+                if engine.isBuffering {
+                    ProgressView()
+                } else {
+                    Image(systemName: engine.isPlaying
+                          ? "pause.fill" : "play.fill")
+                        .font(.title2)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+        }
+        .padding(.horizontal, 16)
     }
 
     // MARK: Section blocks (batch 13)
