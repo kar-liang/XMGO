@@ -60,7 +60,6 @@ struct AlbumView: View {
     @State private var isPaging = false
     @State private var errorText: String?
     @State private var subscribed: Bool?
-    @State private var favoriteIds: Set<String> = []
     @State private var cloudRecord: HistoryRecord?
     @State private var statusText: String?
     @State private var showSearch = false
@@ -261,7 +260,6 @@ struct AlbumView: View {
             TrackRowView(
                 track: track,
                 isCurrent: engine.currentTrack?.id == track.id,
-                isFavorite: favoriteIds.contains(track.id),
                 progress: cloudRecord?.trackId == track.id ? cloudRecord?.position : nil)
         }
         .buttonStyle(.plain)
@@ -278,15 +276,6 @@ struct AlbumView: View {
                 Label("评论", systemImage: "text.bubble")
             }
             .tint(.blue)
-            if accountStore.isLoggedIn {
-                Button {
-                    Task { await toggleFavorite(track) }
-                } label: {
-                    Label(favoriteIds.contains(track.id) ? "取消收藏" : "收藏",
-                          systemImage: favoriteIds.contains(track.id) ? "heart.slash" : "heart")
-                }
-                .tint(.red)
-            }
         }
     }
 
@@ -343,21 +332,6 @@ struct AlbumView: View {
         }
     }
 
-    private func toggleFavorite(_ track: Track) async {
-        let target = !favoriteIds.contains(track.id)
-        do {
-            try await services.experience().setFavorite(track: track, favorite: target)
-            if target {
-                favoriteIds.insert(track.id)
-            } else {
-                favoriteIds.remove(track.id)
-            }
-            services.invalidateLibrary()
-        } catch {
-            statusText = describe(error)
-        }
-    }
-
     // MARK: loading
 
     private func reload() async {
@@ -384,16 +358,6 @@ struct AlbumView: View {
     private func loadAccountState() async {
         if let experience = try? services.experience() {
             subscribed = try? await experience.isSubscribed(albumId: albumId)
-            // First isFavorite call performs the (cached) membership
-            // scan; the rest are set lookups on the same service.
-            var favorites: Set<String> = []
-            for track in tracks {
-                if let hit = try? await experience.isFavorite(trackId: track.number),
-                   hit {
-                    favorites.insert(track.id)
-                }
-            }
-            favoriteIds = favorites
         }
         if let history = try? services.history() {
             cloudRecord = try? await history.progress(albumId: albumId)

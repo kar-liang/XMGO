@@ -247,11 +247,10 @@ struct PlayerView: View {
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var extractor = CoverColorExtractor()
-    // Batch 5b engagement state (favourite / like for the current track).
-    @State private var isFavorite = false
+    // Batch 5b engagement state (like for the current track; the
+    // favourite UI was removed in batch 8 per user request).
     @State private var isLiked = false
     @State private var likeCount: Int?
-    @State private var favoriteCount: Int?
     // Batch 7 manuscript state for the current track.
     @State private var manuscript: ManuscriptDocument?
     @State private var manuscriptLoaded = false
@@ -401,12 +400,6 @@ struct PlayerView: View {
             Menu {
                 if services.isLoggedIn {
                     Button {
-                        Task { await toggleFavorite(track) }
-                    } label: {
-                        Label(favoriteMenuTitle,
-                              systemImage: isFavorite ? "heart.fill" : "heart")
-                    }
-                    Button {
                         Task { await toggleLiked(track) }
                     } label: {
                         Label(likeMenuTitle,
@@ -442,10 +435,6 @@ struct PlayerView: View {
                     .glassEffect(.regular.interactive(), in: Circle())
             }
         }
-    }
-
-    private var favoriteMenuTitle: String {
-        favoriteCount.map { "\(formatXmlyCount($0)) 收藏" } ?? "收藏"
     }
 
     private var likeMenuTitle: String {
@@ -606,7 +595,7 @@ struct PlayerView: View {
             Text("未在播放")
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("从首页、发现或书架选一集开始听。")
+            Text("从首页或「我的」选一集开始听。")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.6))
         }
@@ -837,28 +826,13 @@ struct PlayerView: View {
         .accessibilityLabel(label)
     }
 
-    // MARK: Engagement (batch 5b: favourite / like)
+    // MARK: Engagement (batch 5b: like; favourite UI removed in batch 8)
 
     private func loadEngagement() async {
         guard services.isLoggedIn, let track = engine.currentTrack,
               let experience = try? services.experience() else { return }
-        isFavorite = (try? await experience.isFavorite(trackId: track.number)) ?? false
         if let counts = try? await experience.trackCounts(trackId: track.number) {
             likeCount = counts.likes
-            favoriteCount = counts.favorites
-        }
-    }
-
-    private func toggleFavorite(_ track: Track) async {
-        guard let experience = try? services.experience() else { return }
-        let target = !isFavorite
-        isFavorite = target
-        do {
-            try await experience.setFavorite(track: track, favorite: target)
-            favoriteCount = max(0, (favoriteCount ?? 0) + (target ? 1 : -1))
-            services.invalidateLibrary()
-        } catch {
-            isFavorite = !target
         }
     }
 
