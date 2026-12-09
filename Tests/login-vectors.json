@@ -1,0 +1,59 @@
+{
+  "source": "juzinailao/XMGO @ 3a28338, lib/api/xmly_login.dart (verbatim copy, md5 eee5fd743e92d3fe537d345c3dd1a8e1)",
+  "signature": [
+    {
+      "values": {
+        "mobile": "AAAAbase64==",
+        "sendType": "1",
+        "biz": "1",
+        "nonce": "nonce-fixed-001",
+        "fdsOtp": "{\"captcha_id\":\"3723312ce42a04b5c0b40e605a882037\"}"
+      },
+      "signature": "8c82b61e608675f05217f2d3005a9f04a389b54f"
+    },
+    {
+      "values": {
+        "mobile": "BBBB",
+        "code": "123456",
+        "nonce": "n2"
+      },
+      "signature": "4fa892dc8f0cb2d2c10c14813086e9881122c091"
+    },
+    {
+      "values": {
+        "mobile": "CCCC",
+        "smsKey": "key/with+symbols=",
+        "nonce": "n3"
+      },
+      "signature": "590688aa735748c7bfdb679c632a456749355543"
+    }
+  ],
+  "rsaEncryptMobileFixedPadding": [
+    {
+      "mobile": "13800000000",
+      "padByte": 171,
+      "expectedBase64": "ZGD8FemnGQZgJz1BMn00ZxFVV+NtFctfJgEK0IzPiu7C2GYDNS46c7n/yDC3NDrjKft+dA9i2nNEq3CfWvo6aGqorQO2nqZhSP7r+S7m5vP+JfAx4BqqzRCYfgFQMCH8uKhlSjxe9qfOIWLqAt7BWCyR5mI+ciDmLPwdlxayYkg="
+    },
+    {
+      "mobile": "+8613900000000",
+      "padByte": 205,
+      "expectedBase64": "ZPBtGAfpqfiFBVx6Vm17TjvnV75jAuD0gVxjayeXtpKHbkspxSWG/FvJkoqtBb2ZKdAB4PS7WMk+XCDNEOQtma1EnlhqqUWPafnx2UneoeGGbc3n56DcsKOG/t/GMbNu08tkpcSrsB0aiBAApAdJ0Ba2z50W1UW9Ksfk9tNr1SY="
+    },
+    {
+      "mobile": "123456",
+      "padByte": 17,
+      "expectedBase64": "gRghubzbeeOXSrFS/X4AHtg4T8iGgfNYAk2vdDKOK895jHU6G13JOeFMPow8MHOkooI96RG26tJSAsvAVShhtzrG1JeQbYGJy1a1xrYsrWw2sF9wLpnARXmjyQGgT561TJu/4mdxgqDCOVZ61RX4rC0C9ixY0lCP5ljdiLELljQ="
+    }
+  ],
+  "config": {
+    "captcha_id": "3723312ce42a04b5c0b40e605a882037",
+    "biz": 1,
+    "captcha_fields": [
+      "captcha_id",
+      "captcha_output",
+      "gen_time",
+      "lot_number",
+      "pass_token"
+    ]
+  }
+}

@@ -5,11 +5,15 @@ import SwiftUI
 /// is the native iOS 26 Liquid Glass bar.
 struct RootTabView: View {
     @State private var selectedTab = 0
+    @StateObject private var accountStore = AccountStore()
+    @State private var showLogin = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
             Tab("首页", systemImage: "house.fill", value: 0) {
-                HomePlaceholderView()
+                HomePlaceholderView(accountStore: accountStore) {
+                    showLogin = true
+                }
             }
             Tab("发现", systemImage: "compass.drawing", value: 1) {
                 DiscoveryPlaceholderView()
@@ -22,6 +26,12 @@ struct RootTabView: View {
             MiniPlayerPlaceholderView()
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
+        }
+        .task {
+            try? accountStore.load()
+        }
+        .sheet(isPresented: $showLogin) {
+            LoginView(store: accountStore)
         }
     }
 }
@@ -44,12 +54,31 @@ private struct PlaceholderScaffold: View {
 }
 
 struct HomePlaceholderView: View {
+    @ObservedObject var accountStore: AccountStore
+    var onAccountTap: () -> Void
+
     var body: some View {
-        PlaceholderScaffold(
-            title: "首页",
-            systemImage: "house.fill",
-            note: "推荐流 / 榜单 / 分类入口将在模型层与网络核心就绪后接入。"
-        )
+        NavigationStack {
+            ContentUnavailableView {
+                Label("首页", systemImage: "house.fill")
+            } description: {
+                Text("推荐流 / 榜单 / 分类入口将在模型层与网络核心就绪后接入。")
+            }
+            .navigationTitle("首页")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onAccountTap) {
+                        Label(
+                            accountStore.isLoggedIn
+                                ? (accountStore.profile?.nickname ?? "已登录")
+                                : "登录",
+                            systemImage: accountStore.isLoggedIn
+                                ? "person.crop.circle.fill" : "person.crop.circle"
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
