@@ -56,6 +56,16 @@ import Foundation
 /// `ret` is NOT defaulted to success for mutations, and the
 /// already-applied codes 111/-1/791 count as success). No existing method
 /// signature changed; no previously allowed endpoint was removed.
+///
+/// Phase 2 batch 1 (XmlyComments / XmlyAnchor) added ONLY new whitelist
+/// entries, again exactly the upstream `_endpoint` rows those services
+/// use: the comment list / album-review / review-reply stamped GETs, the
+/// comment create + like POSTs and the stamped comment-delete POST, the
+/// artist homepage/album stamped GETs, `/fans/follow` (POST whitelist +
+/// signed-allowed set + library-mutation response semantics, all three
+/// exactly as upstream), the web revision rows for track/album simple,
+/// comment replies, user basic/pub/following, the PC user/pub row, and
+/// the welfare anchor-tracks GET. No existing entry or check changed.
 
 // MARK: - Credentials injection
 
@@ -240,6 +250,9 @@ final class XmlyClient {
         "/lite-mobile/like/v1/dislike",
         "/subscribe/album-subscribe/and/ask-anchor-info",
         "/subscribe/album/subscribe/delete",
+        // Phase 2: upstream also classes the anchor follow POST as a
+        // library mutation (explicit result code required).
+        "/fans/follow",
     ]
 
     /// GET on the mobile origin whose path is a fixed prefix + a bare
@@ -256,8 +269,15 @@ final class XmlyClient {
         if origin == collector {
             return method == "POST" && path == "/nyx/v1/history/merge/android"
         }
+        if origin == welfare {
+            // Phase 2: the public anchor-tracks read (XmlyAnchor.tracks).
+            return method == "GET"
+                && path == "/m-revision/common/anchor/queryAnchorTracksByPage"
+        }
         if origin == pcOrigin {
-            // Subset of upstream's PC set: the entries batch 5 uses.
+            // Subset of upstream's PC set: the entries batch 5 uses, plus
+            // the phase-2 anchor album list row (XmlyAnchor.albums, PC
+            // variant).
             return method == "GET" && [
                 "/simple-revision-for-pc/metadata/v2/group/all",
                 "/simple-revision-for-pc/metadata/v2/group/channels",
@@ -266,6 +286,7 @@ final class XmlyClient {
                 "/simple-revision-for-pc/rank/v4/rankTabs",
                 "/simple-revision-for-pc/rank/v4/element",
                 "/simple-revision-for-pc/play/v1/show",
+                "/simple-revision-for-pc/user/pub",
             ].contains(path)
         }
         if origin == searchOrigin {
@@ -275,6 +296,13 @@ final class XmlyClient {
                 "/revision/category/v2/albums",
                 "/revision/rank/v3/cluster",
                 "/revision/rank/v3/element",
+                // Phase 2 (XmlyComments replies + XmlyAnchor public reads).
+                "/revision/track/simple",
+                "/revision/comment/queryReplies",
+                "/revision/user/basic",
+                "/revision/user/pub",
+                "/revision/user/following",
+                "/revision/album/v1/simple",
             ].contains(path)
         }
         if origin == hotWordsOrigin {
@@ -284,6 +312,11 @@ final class XmlyClient {
         if method == "POST" {
             return path == "/fmobile-track/fmobile/track/v2/baseInfo"
                 || libraryMutationPaths.contains(path)
+                // Phase 2 (XmlyComments writes; /fans/follow arrives via
+                // libraryMutationPaths above, as upstream classes it).
+                || path == "/comment-mobile/like"
+                || path == "/comment-mobile/v1/create"
+                || isStampedGet(path, pattern: #"^/mobile/comment/delete/[0-9]+$"#)
         }
         guard method == "GET" else { return false }
         if ["/mobile/v1/album/info", albumTracksPath,
@@ -294,7 +327,12 @@ final class XmlyClient {
         }
         if isStampedGet(path, pattern: #"^/mobile-settings/v1/skipsegment/get/[0-9]+$"#)
             || isStampedGet(path, pattern: #"^/lite-mobile/index/v1/(?:subPages|modules)/[0-9]+$"#)
-            || isStampedGet(path, pattern: #"^/fsubscribe-web/subscribe/comprehensive/rank/[0-9]+$"#) {
+            || isStampedGet(path, pattern: #"^/fsubscribe-web/subscribe/comprehensive/rank/[0-9]+$"#)
+            // Phase 2 (XmlyComments reads + XmlyAnchor mobile reads).
+            || isStampedGet(path, pattern: #"^/comment-mobile/v1/track/comment/[0-9]+$"#)
+            || isStampedGet(path, pattern: #"^/album-comment-mobile/album/comment/list/query/[0-9]+$"#)
+            || isStampedGet(path, pattern: #"^/album-comment-mobile/ipad/album/comment/reply/list/query/[0-9]+$"#)
+            || isStampedGet(path, pattern: #"^/mobile-user/v3/artist/(?:homepage|album)/ts-[0-9]+$"#) {
             return true
         }
         return path.range(of: #"^/mobile/track/[1-9][0-9]{0,18}$"#,
@@ -321,14 +359,19 @@ final class XmlyClient {
             || (account && origin == Self.searchOrigin) {
             // Upstream additionally rejects account-carrying requests to the
             // web/pc/hotwords origins outside the account endpoints; in this
-            // subset the only web endpoint (search) is always called with
-            // account: false, and /revision/user/basic is not ported yet.
+            // port the web/pc endpoints are always called with
+            // account: false (upstream's one exception, account-carrying
+            // /revision/user/basic, has no caller here).
             throw XmlyException(code: "invalid_endpoint",
                                 message: "请求地址不受支持", definitive: true)
         }
         if signed
             && !((method == "POST" && origin == Self.mobile
                   && path == "/fmobile-track/fmobile/track/v2/baseInfo")
+                 // Phase 2: upstream's signed set also contains the anchor
+                 // follow POST (XmlyAnchor.setFollowing).
+                 || (method == "POST" && origin == Self.mobile
+                     && path == "/fans/follow")
                  || Self.isPlaypage(method, origin, path)
                  || Self.isAlbumOverview(method, origin, path)) {
             throw XmlyException(code: "invalid_endpoint",
