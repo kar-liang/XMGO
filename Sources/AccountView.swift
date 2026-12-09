@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Account (batch 5b, MeloX-style cards in batch 13)
 //
@@ -14,6 +15,10 @@ import SwiftUI
 // "会员状态待确认" instead of a guess (upstream has no VIP-status
 // endpoint). Nothing about the settings bindings changed; the form
 // itself is still PlaybackSettingsFormView below.
+//
+// Batch 14: the avatar now renders through AvatarImageView, which
+// walks the profile's candidate URLs (the client upgrades them to
+// https and keeps all three sizes) instead of a single AsyncImage.
 
 struct AccountView: View {
     @Environment(AppServices.self) private var services
@@ -91,25 +96,17 @@ struct AccountView: View {
                         RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    /// Round 64pt avatar from the profile the batch-3 port fetched;
-    /// any load failure (or no profile yet) falls back to the system
-    /// person placeholder.
+    /// Round 64pt avatar from the profile the batch-3 port fetched.
+    /// Batch 14: walks the profile's candidate list (middle → small
+    /// → large) until one loads — batch 13 fed AsyncImage only the
+    /// first candidate, and a single failed load (the CDN's http
+    /// URLs, now upgraded to https in the client) left the placeholder
+    /// up forever. All candidates failing (or no profile yet) still
+    /// lands on the system person placeholder.
     private var avatarView: some View {
-        AsyncImage(url: accountStore.profile?.avatarUrl) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFill()
-            default:
-                ZStack {
-                    Color(uiColor: .systemGray5)
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 40))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(width: 64, height: 64)
-        .clipShape(Circle())
+        AvatarImageView(urls: accountStore.profile?.avatarCandidates ?? [])
+            .frame(width: 64, height: 64)
+            .clipShape(Circle())
     }
 
     // MARK: Settings group
@@ -212,6 +209,44 @@ struct AccountView: View {
         case .some(true): return .orange
         case .some(false): return .secondary
         case .none: return .secondary
+        }
+    }
+}
+
+// MARK: - Avatar with candidate fallback (batch 14)
+
+/// Tries each candidate URL in order and shows the first image that
+/// decodes; the placeholder stands in while loading and after every
+/// candidate has failed. A manual sequential load (instead of nested
+/// AsyncImage phases) keeps the fallback chain trivially ordered.
+private struct AvatarImageView: View {
+    let urls: [URL]
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    Color(uiColor: .systemGray5)
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: urls) {
+            image = nil
+            for url in urls {
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      let loaded = UIImage(data: data) else { continue }
+                image = loaded
+                return
+            }
         }
     }
 }

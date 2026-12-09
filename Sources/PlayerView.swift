@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import MediaPlayer
 import SwiftUI
@@ -241,16 +242,132 @@ private struct AmbientBackground: View {
     }
 }
 
-// MARK: - System volume + AirPlay wrappers (batch 7)
+// MARK: - System volume (batch 14: custom slider) + AirPlay wrapper
 
-private struct SystemVolumeView: UIViewRepresentable {
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: .zero)
-        view.showsRouteButton = false
-        return view
+/// Artwork for the custom volume slider: a 5pt rounded track (solid
+/// white for the elapsed side, white at 30% for the remainder) and a
+/// 44×26 white capsule thumb — the MeloX / Apple Music volume look.
+/// Generated once as images because UISlider only takes its track /
+/// thumb styling from images.
+private enum VolumeSliderArtwork {
+    static let thumb: UIImage = {
+        let size = CGSize(width: 44, height: 26)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor.white.setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size),
+                         cornerRadius: size.height / 2).fill()
+        }
+    }()
+
+    static let minimumTrack: UIImage = trackImage(color: .white)
+    static let maximumTrack: UIImage =
+        trackImage(color: UIColor.white.withAlphaComponent(0.3))
+
+    private static func trackImage(color: UIColor) -> UIImage {
+        let size = CGSize(width: 12, height: 5)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            color.setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size),
+                         cornerRadius: size.height / 2).fill()
+        }
+        return image.resizableImage(
+            withCapInsets: UIEdgeInsets(top: 0, left: 3, bottom: 0, right: 3),
+            resizingMode: .stretch)
+    }
+}
+
+/// A UISlider bound to the system output volume, replacing the
+/// MPVolumeView slider (batch 7–13). Two batches of alignment fixes
+/// could not put MPVolumeView's internal slider on the same midline
+/// as the SwiftUI speaker glyphs — its internal layout is not
+/// adjustable — so the slider is ours now and the glyphs and the
+/// track centre by construction. Reads come from
+/// AVAudioSession.outputVolume, kept current by KVO (hardware volume
+/// buttons included); writes go through the standard hidden
+/// MPVolumeView trick — its internal UISlider is bound to the system
+/// volume, so setting it sets the output volume. The MPVolumeView
+/// itself sits in the hierarchy at 1×1, effectively invisible.
+private final class SystemVolumeSliderView: UIView {
+    private let slider = UISlider()
+    private let routeView = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    private var volumeObservation: NSKeyValueObservation?
+    private var isDragging = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        routeView.alpha = 0.01
+        routeView.showsRouteButton = false
+        addSubview(routeView)
+
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        slider.setThumbImage(VolumeSliderArtwork.thumb, for: .normal)
+        slider.setMinimumTrackImage(VolumeSliderArtwork.minimumTrack, for: .normal)
+        slider.setMaximumTrackImage(VolumeSliderArtwork.maximumTrack, for: .normal)
+        slider.addTarget(self, action: #selector(sliderValueChanged),
+                         for: .valueChanged)
+        slider.addTarget(self, action: #selector(sliderDragBegan),
+                         for: .touchDown)
+        slider.addTarget(self, action: #selector(sliderDragEnded),
+                         for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        addSubview(slider)
+
+        slider.value = AVAudioSession.sharedInstance().outputVolume
+        volumeObservation = AVAudioSession.sharedInstance().observe(
+            \.outputVolume, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.syncFromSystem() }
+            }
     }
 
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { volumeObservation?.invalidate() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        slider.frame = bounds
+        // Full-size (but 1% alpha, behind our slider) so its internal
+        // UISlider lays out exactly like a normal MPVolumeView's and
+        // the write path behaves identically.
+        routeView.frame = bounds
+    }
+
+    /// Hardware buttons / Control Centre moved the volume: follow,
+    /// unless the user is mid-drag on this very slider.
+    private func syncFromSystem() {
+        guard !isDragging else { return }
+        let value = AVAudioSession.sharedInstance().outputVolume
+        if abs(slider.value - value) > 0.001 { slider.value = value }
+    }
+
+    @objc private func sliderValueChanged() {
+        setSystemVolume(slider.value)
+    }
+
+    @objc private func sliderDragBegan() { isDragging = true }
+
+    @objc private func sliderDragEnded() {
+        isDragging = false
+        syncFromSystem()
+    }
+
+    private func setSystemVolume(_ value: Float) {
+        guard let systemSlider = routeView.subviews
+            .compactMap({ $0 as? UISlider }).first else { return }
+        systemSlider.value = value
+        systemSlider.sendActions(for: .valueChanged)
+    }
+}
+
+private struct SystemVolumeSlider: UIViewRepresentable {
+    func makeUIView(context: Context) -> SystemVolumeSliderView {
+        SystemVolumeSliderView(frame: .zero)
+    }
+
+    func updateUIView(_ uiView: SystemVolumeSliderView, context: Context) {}
 }
 
 private struct AirPlayRoutePicker: UIViewRepresentable {
@@ -358,17 +475,21 @@ struct PlayerView: View {
     /// Batch 13 spacing scale: one rhythm for the whole page. Every
     /// inter-row gap comes from this table instead of the ad-hoc
     /// paddings the rows accumulated batch over batch. There is
-    /// exactly ONE flexible gap — between the cover and the title in
-    /// the normal state (coverToTitleMin is its floor; it absorbs
-    /// whatever height taller screens offer, Apple-Music style). In
-    /// the queue state the list itself is the flexible element, so
-    /// no spacer is needed there. All values sit in the 16–28 band
-    /// except the small fixed ones noted inline.
+    /// exactly ONE flexible gap in the normal state. Batch 14 moved
+    /// it: it used to sit between the cover and the title, where on
+    /// tall screens it stretched until the title floated far below
+    /// the artwork; it now sits between the grabber and the cover
+    /// (topGap is its floor), and cover → title is a fixed step like
+    /// every other row. In the queue state the list itself is the
+    /// flexible element, so no spacer is needed there. All values
+    /// sit in the 16–28 band except the small fixed ones noted
+    /// inline.
     private enum Layout {
-        /// Grabber → cover / queue header (small fixed).
+        /// Grabber → cover: the single flexible gap's floor (the
+        /// queue header keeps this as a fixed top padding).
         static let topGap: CGFloat = 8
-        /// Cover → title: the single flexible gap, minimum value.
-        static let coverToTitleMin: CGFloat = 24
+        /// Cover → title (fixed since batch 14).
+        static let coverToTitle: CGFloat = 28
         /// Title block → progress bar.
         static let titleToProgress: CGFloat = 24
         /// Time row → transport keys.
@@ -393,10 +514,13 @@ struct PlayerView: View {
                     queueList
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 } else {
-                    Spacer()
-                        .frame(height: Layout.topGap)
+                    // Batch 14: the page's one flexible gap lives
+                    // here, above the cover; cover → title below is
+                    // the fixed Layout.coverToTitle step.
+                    Spacer(minLength: Layout.topGap)
                     bigCover(track: track, side: side)
-                    Spacer(minLength: Layout.coverToTitleMin)
+                    Spacer()
+                        .frame(height: Layout.coverToTitle)
                     titleRow(track: track)
                         .transition(.opacity)
                 }
@@ -698,7 +822,7 @@ struct PlayerView: View {
                 Picker("音质", selection: qualitySelection) {
                     Text("自动（最佳可用）")
                         .tag(Optional<String>.none)
-                    ForEach(engine.availableQualities, id: \.self) { tier in
+                    ForEach(qualityMenuTiers, id: \.self) { tier in
                         Text(xmlyQualityDetail(tier))
                             .tag(Optional<String>.some(tier))
                     }
@@ -727,6 +851,26 @@ struct PlayerView: View {
         Binding(
             get: { settingsStore.global.preferredQuality },
             set: { engine.setPreferredQuality($0) })
+    }
+
+    /// The tiers the quality menu lists. Batch 14: the client's list
+    /// is now same-source with playback (see XmlyClient), and as a
+    /// floor the tier actually playing is always present — if the
+    /// fetch raced or failed, the menu still offers 自动 plus the
+    /// current tier instead of collapsing to 自动 alone.
+    private var qualityMenuTiers: [String] {
+        var tiers = engine.availableQualities
+        if let current = engine.currentQuality, !tiers.contains(current) {
+            tiers.append(current)
+            tiers.sort { qualityTierRank($0) < qualityTierRank($1) }
+        }
+        return tiers
+    }
+
+    /// Canonical best-first order, mirroring XmlyClient.qualities.
+    private func qualityTierRank(_ quality: String) -> Int {
+        ["m4a_128", "m4a_64", "mp3_64", "mp3_32", "m4a_24"]
+            .firstIndex(of: quality) ?? Int.max
     }
 
     /// Batch 11: exactly three transport keys, MeloX layout — the
@@ -769,20 +913,22 @@ struct PlayerView: View {
     }
 
     private var volumeRow: some View {
-        // Batch 12: one strict midline for the whole row (MeloX
-        // parity). The row and every child share the same fixed 30pt
-        // height with center alignment, so both speaker glyphs sit
-        // exactly on the MPVolumeView slider's track line — before,
-        // the caption-sized glyphs were centered against their own
-        // small frames and rode visibly low next to the slider.
-        // Glyph sizes and the muted white match MeloX (small speaker
-        // left, big speaker right). No AirPlay button here: it lives
-        // in the bottom icon row (batch 11).
+        // One strict midline for the whole row (MeloX parity): every
+        // child shares the same fixed 30pt height with center
+        // alignment. Batch 12 achieved that for the glyphs but the
+        // MPVolumeView slider still centred on its own internal
+        // layout and sat off the line; batch 14 replaces it with a
+        // custom UISlider (SystemVolumeSlider) whose track is
+        // centred in its frame by construction, so glyphs and track
+        // now share the midline exactly. Glyph sizes and the muted
+        // white match MeloX (small speaker left, big speaker right).
+        // No AirPlay button here: it lives in the bottom icon row
+        // (batch 11).
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: "speaker.fill")
                 .font(.system(size: 14))
                 .frame(width: 22, height: 30)
-            SystemVolumeView()
+            SystemVolumeSlider()
                 .frame(height: 30)
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 18))

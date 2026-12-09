@@ -94,6 +94,18 @@ final class NowPlayingController {
 
     /// Pushes the full now-playing state. Called by PlayerEngine on track
     /// changes, play/pause transitions and (throttled) position ticks.
+    ///
+    /// Batch 14: this now also drives MPNowPlayingInfoCenter.playbackState
+    /// (and stamps the info dictionary as audio media). Batches 1–13 only
+    /// ever wrote nowPlayingInfo and never touched playbackState, so as
+    /// far as the system was concerned this app was never "the now
+    /// playing app" — the Dynamic Island's tap-through routing keys off
+    /// playbackState, which is the prime suspect for the island tapping
+    /// through to nothing while MeloX (same system surface, state set)
+    /// routes into the app. The engine already funnels every play /
+    /// pause / track-change through this method and stop through
+    /// clear(), so syncing here covers all transitions with no engine
+    /// changes.
     func update(track: Track?, isPlaying: Bool, rate: Double,
                 position: TimeInterval, duration: TimeInterval,
                 canNext: Bool, canPrevious: Bool) {
@@ -112,6 +124,8 @@ final class NowPlayingController {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, position),
             MPNowPlayingInfoPropertyIsLiveStream: false,
+            MPNowPlayingInfoPropertyMediaType:
+                MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if duration.isFinite, duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration
@@ -122,6 +136,9 @@ final class NowPlayingController {
             info[MPMediaItemPropertyArtwork] = existing
         }
         infoCenter.nowPlayingInfo = info
+        // Batch 14: keep the system playback state in lockstep with
+        // the info dictionary (see the note on update above).
+        infoCenter.playbackState = isPlaying ? .playing : .paused
         if artworkTrackId != track.id {
             loadArtwork(for: track)
         }
@@ -131,6 +148,9 @@ final class NowPlayingController {
         artworkTask?.cancel()
         artworkTrackId = nil
         infoCenter.nowPlayingInfo = nil
+        // Batch 14: a stopped player must say so — with no track the
+        // system should no longer route the island / lock screen here.
+        infoCenter.playbackState = .stopped
         commandCenter.nextTrackCommand.isEnabled = false
         commandCenter.previousTrackCommand.isEnabled = false
         commandCenter.changePlaybackRateCommand.isEnabled = false
