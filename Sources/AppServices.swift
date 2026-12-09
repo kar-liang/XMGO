@@ -14,6 +14,14 @@ import Foundation
 final class AppServices {
     let accountStore: AccountStore
 
+    /// Batch 14: the home feed's state lives here, at process
+    /// lifetime, instead of in HomeView's @State — the view is torn
+    /// down and rebuilt across tab switches, which used to re-run
+    /// its .task and visibly reload the feed every time. HomeView
+    /// now only calls loadIfNeeded() (a no-op once content exists)
+    /// and refresh() from pull-to-refresh.
+    let homeFeed = HomeFeedStore()
+
     @ObservationIgnored private var identity: String?
     @ObservationIgnored private var client: XmlyClient?
     @ObservationIgnored private var _experience: XmlyExperience?

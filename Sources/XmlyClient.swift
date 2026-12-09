@@ -113,6 +113,13 @@ final class XmlyClient {
     private var albumOrder: [String] = []
     private var urls: [String: CachedAudio] = [:]
     private var urlOrder: [String] = []
+    /// Batch 14: the quality tiers the most recent resolve() collected
+    /// for a track — the exact candidate set playback picked from,
+    /// paid-endpoint fallback included. availableQualities() serves
+    /// this cache first so the player's quality menu is same-source
+    /// with actual playback (the batch-11 re-derivation missed the
+    /// paid fallback's tier, leaving paid tracks with only 自动）.
+    private var resolvedQualities: [String: [String]] = [:]
 
     private final class CachedAudio {
         let number: String
@@ -1297,6 +1304,18 @@ final class XmlyClient {
                 else { continue }
                 if credentials == nil && entry.track?.isPaid == true
                     && entry.track?.isAuthorized != true { continue }
+                // Batch 14: even on the cached-URL fast path, leave
+                // the menu a tier list derived from what is cached
+                // for this track (the full resolve below overwrites
+                // it with the authoritative candidate set).
+                if resolvedQualities[number] == nil {
+                    let cachedTiers = Self.qualities.filter {
+                        urls[urlKey(number, $0)] != nil
+                    }
+                    if !cachedTiers.isEmpty {
+                        resolvedQualities[number] = cachedTiers
+                    }
+                }
                 remember(cachedTrack)
                 return makeResolvedAudio(entry: entry, track: cachedTrack)
             }
@@ -1313,6 +1332,45 @@ final class XmlyClient {
                                 definitive: true)
         }
         let track = withCatalogueMetadata(try Track(fromApi: info))
+        let candidates = try await collectCandidates(
+            number: number, info: info, track: track)
+        // Batch 14: cache the exact candidate set for the quality
+        // menu (availableQualities reads it back, same-source).
+        resolvedQualities[number] = Self.qualities.filter { name in
+            candidates.contains { $0.0 == name }
+        }
+        if candidates.isEmpty {
+            throw XmlyException(code: "permission_denied",
+                                message: "当前没有获得完整音频地址，请检查听时与版权权限",
+                                definitive: true)
+        }
+        let chosen = (wanted != "auto" && candidates.contains { $0.0 == wanted })
+            ? wanted
+            : Self.qualities.first { qualityName in candidates.contains { $0.0 == qualityName } }!
+        let uri = candidates.first { $0.0 == chosen }!.1
+        if uri.path.lowercased().contains("_preview_") {
+            throw XmlyException(code: "preview_only",
+                                message: "服务器仅提供试听音频", definitive: true)
+        }
+        let entry = CachedAudio(number: number, quality: chosen, uri: uri,
+                                deadline: Self.urlDeadline(uri),
+                                verified: true, track: track)
+        if !closed && !expired { storeUrl(entry) }
+        remember(track)
+        return makeResolvedAudio(entry: entry, track: track)
+    }
+
+    /// The candidate collection resolve() picks from, extracted
+    /// verbatim in batch 14 so availableQualities() can run the very
+    /// same path: playUrl64 / playUrl32 direct links first, then the
+    /// encrypted playUrlList that only logged-in (signed baseInfo)
+    /// responses carry, then — when nothing else yielded a candidate
+    /// and the track is paid — the paid endpoint fallback, whose tier
+    /// (m4a_64 / mp3_64) only exists behind that separate pay request.
+    /// Batch 11's availableQualities skipped the fallback, which is
+    /// why paid tracks showed no selectable tier at all.
+    private func collectCandidates(number: String, info: [String: JSONValue],
+                                   track: Track) async throws -> [(String, URL)] {
         var candidates: [(String, URL)] = []
         var seen = Set<String>()
         func add(_ type: String, _ value: JSONValue?, encrypted: Bool = false) throws {
@@ -1362,75 +1420,42 @@ final class XmlyClient {
                 candidates.append((paid.quality, paid.uri))
             }
         }
-        if candidates.isEmpty {
-            throw XmlyException(code: "permission_denied",
-                                message: "当前没有获得完整音频地址，请检查听时与版权权限",
-                                definitive: true)
-        }
-        let chosen = (wanted != "auto" && candidates.contains { $0.0 == wanted })
-            ? wanted
-            : Self.qualities.first { qualityName in candidates.contains { $0.0 == qualityName } }!
-        let uri = candidates.first { $0.0 == chosen }!.1
-        if uri.path.lowercased().contains("_preview_") {
-            throw XmlyException(code: "preview_only",
-                                message: "服务器仅提供试听音频", definitive: true)
-        }
-        let entry = CachedAudio(number: number, quality: chosen, uri: uri,
-                                deadline: Self.urlDeadline(uri),
-                                verified: true, track: track)
-        if !closed && !expired { storeUrl(entry) }
-        remember(track)
-        return makeResolvedAudio(entry: entry, track: track)
+        return candidates
     }
 
-    /// Batch 11: the quality tiers a track's play-info actually offers,
-    /// best first, as raw quality names — the data behind the player's
-    /// quality switcher. Uses the same candidate extraction as
-    /// `resolve` (playUrl64 / playUrl32 direct links, plus the encrypted
-    /// playUrlList that only logged-in responses carry), minus the paid
-    /// endpoint fallback, whose tier depends on a separate pay request
-    /// and so is not listed here. Anonymous responses therefore report
-    /// at most mp3_64 / mp3_32; the richer m4a tiers appear once the
-    /// baseInfo payload includes playUrlList.
+    /// The quality tiers a track actually offers, best first, as raw
+    /// quality names — the data behind the player's quality switcher.
+    /// Batch 14 made this same-source with playback: resolve() caches
+    /// the exact candidate set it picked from (paid fallback included)
+    /// and that cache is served first; only a track that has not been
+    /// resolved yet goes through the identical collection path here
+    /// (signed baseInfo via trackInfo + collectCandidates).
     func availableQualities(trackId: String) async throws -> [String] {
         if closed {
             throw XmlyException(code: "client_closed", message: "连接已关闭",
                                 definitive: true)
         }
         let number = try xmlyIdentifier(trackId)
+        if let cached = resolvedQualities[number], !cached.isEmpty {
+            return cached
+        }
         let info = try await trackInfo(number)
         try Self.matchingId(info, number: number)
+        // Same gate as resolve(): preview/trial audio has no real
+        // tiers to offer.
+        if info["isPreview"] == .bool(true) || info["isTrial"] == .bool(true) {
+            throw XmlyException(code: "preview_only",
+                                message: "仅获得试听音频，不能下载完整声音",
+                                definitive: true)
+        }
         let track = withCatalogueMetadata(try Track(fromApi: info))
-        var found = Set<String>()
-        let authorized = track.isPaid == false || track.isAuthorized == true
-        if authorized {
-            if let raw = info["playUrl64"]?.stringValue, !raw.isEmpty {
-                found.insert("mp3_64")
-            }
-            if let raw = info["playUrl32"]?.stringValue, !raw.isEmpty {
-                found.insert("mp3_32")
-            }
+        let candidates = try await collectCandidates(
+            number: number, info: info, track: track)
+        let tiers = Self.qualities.filter { name in
+            candidates.contains { $0.0 == name }
         }
-        if authorized && credentials != nil {
-            var urlsValue = info["playUrlList"]
-            if let text = urlsValue?.stringValue,
-               let data = text.data(using: .utf8),
-               let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
-                urlsValue = decoded
-            }
-            if let value = urlsValue, !value.isNull,
-               case .array(let list) = value {
-                for item in list {
-                    guard let entry = item.objectValue,
-                          let type = entry["type"]?.stringValue,
-                          Self.qualities.contains(type.lowercased()),
-                          let raw = entry["url"]?.stringValue, !raw.isEmpty
-                    else { continue }
-                    found.insert(type.lowercased())
-                }
-            }
-        }
-        return Self.qualities.filter { found.contains($0) }
+        if !tiers.isEmpty { resolvedQualities[number] = tiers }
+        return tiers
     }
 
     private func makeResolvedAudio(entry: CachedAudio, track: Track) -> ResolvedAudio {
@@ -1492,26 +1517,37 @@ final class XmlyClient {
         return AccountProfile(
             uid: rawUid,
             nickname: (nicknameRaw?.isEmpty == false) ? nicknameRaw : nil,
-            avatarUrl: Self.profileAvatar(response),
+            avatarCandidates: Self.profileAvatars(response),
             isVip: Self.profileVipFlag(response))
     }
 
-    /// Upstream XmlyProfile._avatar: first usable of mobileMiddleLogo /
-    /// mobileSmallLogo / mobileLargeLogo (no whitespace/control chars,
-    /// http(s) with a host and no userinfo, "//" upgraded to https:).
-    private static func profileAvatar(_ response: [String: JSONValue]) -> URL? {
+    /// Upstream XmlyProfile._avatar, batch-14 widened: ALL usable of
+    /// mobileMiddleLogo / mobileSmallLogo / mobileLargeLogo, in that
+    /// priority order, so the account page can fall back middle →
+    /// small → large when one CDN variant fails to load. Validation is
+    /// upstream's (no whitespace/control chars, http(s) with a host
+    /// and no userinfo); batch 14 additionally upgrades every accepted
+    /// URL to https — the CDN historically serves these logos over
+    /// plain http, which iOS refuses to load into AsyncImage, which is
+    /// why the avatar silently never appeared while the nickname
+    /// (same response) rendered fine.
+    private static func profileAvatars(_ response: [String: JSONValue]) -> [URL] {
+        var urls: [URL] = []
         for key in ["mobileMiddleLogo", "mobileSmallLogo", "mobileLargeLogo"] {
             guard case .string(let raw)? = response[key], raw.count <= 16384,
                   !raw.unicodeScalars.contains(where: { $0.value <= 0x20 })
             else { continue }
             let text = raw.hasPrefix("//") ? "https:" + raw : raw
-            guard let url = URL(string: text),
-                  let scheme = url.scheme, scheme == "http" || scheme == "https",
-                  let host = url.host, !host.isEmpty, url.user == nil
+            guard var components = URLComponents(string: text),
+                  let scheme = components.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = components.host, !host.isEmpty,
+                  components.user == nil, components.password == nil
             else { continue }
-            return url
+            components.scheme = "https"
+            if let url = components.url { urls.append(url) }
         }
-        return nil
+        return urls
     }
 
     private static func profileVipFlag(_ response: [String: JSONValue]) -> Bool? {
@@ -1523,11 +1559,13 @@ final class XmlyClient {
     }
 
     /// Upstream `invalidate`: drop cached URLs for one track, or all.
+    /// Batch 14: the per-track quality-tier cache follows the URLs.
     func invalidate(trackId: String? = nil) {
         if closed { return }
         guard let trackId, !trackId.isEmpty else {
             urls.removeAll()
             urlOrder.removeAll()
+            resolvedQualities.removeAll()
             return
         }
         guard let number = try? xmlyIdentifier(trackId) else { return }
@@ -1535,5 +1573,6 @@ final class XmlyClient {
             urls.removeValue(forKey: key)
         }
         urlOrder.removeAll { urls[$0] == nil }
+        resolvedQualities.removeValue(forKey: number)
     }
 }

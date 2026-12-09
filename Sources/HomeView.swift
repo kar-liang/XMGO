@@ -17,23 +17,93 @@ import SwiftUI
 // full-width list rows are gone. MeloX's gradient feature tiles
 // （每日推荐 / 热歌榜） are NOT imitated: there is no matching content
 // in this feed and nothing is fabricated to fill them.
+//
+// Batch 14: the feed state moved out of the view into HomeFeedStore
+// (owned by AppServices, process lifetime). Tab switches rebuild
+// HomeView and re-run its .task; with the state surviving in the
+// store, loadIfNeeded() is a no-op once the feed exists, so the page
+// only ever reloads on pull-to-refresh — or when the account
+// identity changes, since the feed is personalised per account.
+
+/// Process-lifetime home feed state (batch 14). Loads the default
+/// channel's recommendation feed once; afterwards only refresh()
+/// (pull-to-refresh) or an account-identity change fetches again.
+@MainActor
+@Observable
+final class HomeFeedStore {
+    private(set) var content: HomeContent?
+    private(set) var isLoading = false
+    private(set) var errorText: String?
+
+    @ObservationIgnored private var channels: [HomeChannel] = []
+    @ObservationIgnored private var defaultChannel: HomeChannel?
+    @ObservationIgnored private var loadedIdentity: String?
+    @ObservationIgnored private var loading = false
+
+    /// First-load entry: fetches when there is no content yet (or
+    /// the account changed since the content was fetched); with
+    /// content on screen for the same account it returns at once.
+    func loadIfNeeded(services: AppServices) async {
+        let identity = services.accountStore.credentials?.identity ?? "anonymous"
+        if content != nil, loadedIdentity == identity { return }
+        await load(services: services, identity: identity, keepCurrent: false)
+    }
+
+    /// Pull-to-refresh: always re-fetches, keeping the current feed
+    /// on screen while the new one loads.
+    func refresh(services: AppServices) async {
+        let identity = services.accountStore.credentials?.identity ?? "anonymous"
+        await load(services: services, identity: identity, keepCurrent: true)
+    }
+
+    private func load(services: AppServices, identity: String,
+                      keepCurrent: Bool) async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        if channels.isEmpty {
+            do {
+                channels = try await services.experience().channels()
+                if defaultChannel == nil {
+                    defaultChannel = channels.first
+                }
+            } catch {
+                if content == nil { errorText = describe(error) }
+                return
+            }
+        }
+        guard let channel = defaultChannel else { return }
+        if !keepCurrent { isLoading = content == nil }
+        do {
+            let loaded = try await services.experience().home(
+                pageId: channel.pageId, tabId: nil)
+            content = loaded
+            loadedIdentity = identity
+            errorText = nil
+        } catch {
+            if content == nil { errorText = describe(error) }
+        }
+        isLoading = false
+    }
+
+    private func describe(_ error: Error) -> String {
+        (error as? XmlyException)?.message ?? error.localizedDescription
+    }
+}
 
 struct HomeView: View {
     @Environment(AppServices.self) private var services
     @EnvironmentObject private var accountStore: AccountStore
 
-    @State private var channels: [HomeChannel] = []
-    @State private var defaultChannel: HomeChannel?
-    @State private var content: HomeContent?
-    @State private var isLoading = false
-    @State private var errorText: String?
     @State private var showLogin = false
     @State private var showAccount = false
+
+    private var feed: HomeFeedStore { services.homeFeed }
 
     var body: some View {
         NavigationStack {
             Group {
-                if let content {
+                if let content = feed.content {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 28) {
                             ForEach(Array(content.sections.enumerated()),
@@ -43,12 +113,12 @@ struct HomeView: View {
                         }
                         .padding(.vertical, 16)
                     }
-                    .refreshable { await loadContent(keepCurrent: true) }
-                } else if isLoading {
+                    .refreshable { await feed.refresh(services: services) }
+                } else if feed.isLoading {
                     ProgressView("加载中…")
-                } else if let errorText {
+                } else if let errorText = feed.errorText {
                     ErrorRetryView(message: errorText) {
-                        Task { await loadAll() }
+                        Task { await feed.loadIfNeeded(services: services) }
                     }
                 } else {
                     ProgressView("加载中…")
@@ -79,10 +149,10 @@ struct HomeView: View {
             .sheet(isPresented: $showAccount) {
                 AccountView()
             }
-            .task { await loadAll() }
-            .onChange(of: accountStore.isLoggedIn) {
-                Task { await loadContent(keepCurrent: true) }
-            }
+            // Batch 14: no login-change reload handler anymore —
+            // loadIfNeeded itself notices the identity change when
+            // the view next appears, and does nothing otherwise.
+            .task { await feed.loadIfNeeded(services: services) }
         }
     }
 
@@ -122,40 +192,8 @@ struct HomeView: View {
         }
     }
 
-    // MARK: loading
-
-    private func loadAll() async {
-        if channels.isEmpty {
-            do {
-                channels = try await services.experience().channels()
-                if defaultChannel == nil {
-                    defaultChannel = channels.first
-                }
-            } catch {
-                if content == nil { errorText = describe(error) }
-                return
-            }
-        }
-        await loadContent()
-    }
-
-    private func loadContent(keepCurrent: Bool = false) async {
-        guard let channel = defaultChannel else { return }
-        if !keepCurrent { isLoading = content == nil }
-        do {
-            let loaded = try await services.experience().home(
-                pageId: channel.pageId, tabId: nil)
-            content = loaded
-            errorText = nil
-        } catch {
-            if content == nil { errorText = describe(error) }
-        }
-        isLoading = false
-    }
-
-    private func describe(_ error: Error) -> String {
-        (error as? XmlyException)?.message ?? error.localizedDescription
-    }
+    // Loading lives in HomeFeedStore (batch 14, see above); the view
+    // only renders the store's state.
 }
 
 /// One square block card in a home section row (batch 13, MeloX home

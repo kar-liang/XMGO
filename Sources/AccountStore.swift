@@ -49,7 +49,13 @@ struct AccountException: Error, CustomStringConvertible {
 struct AccountProfile: Equatable {
     let uid: String
     var nickname: String?
-    var avatarUrl: URL?
+    /// Batch 14: every usable avatar candidate from the homePage
+    /// payload (middle → small → large, all upgraded to https by
+    /// XmlyClient.profileAvatars); the account page walks the list
+    /// until one loads. `avatarUrl` stays as the primary candidate
+    /// for existing readers.
+    var avatarCandidates: [URL] = []
+    var avatarUrl: URL? { avatarCandidates.first }
     /// Membership flag probed from the homePage payload by
     /// XmlyClient.userProfile; upstream exposes no VIP-status endpoint,
     /// so this stays nil until a logged-in response proves a field name
