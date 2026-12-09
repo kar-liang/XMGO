@@ -21,6 +21,8 @@ final class AppServices {
     @ObservationIgnored private var _browse: XmlyBrowse?
     @ObservationIgnored private var _ranking: XmlyRanking?
     @ObservationIgnored private var _history: XmlyHistory?
+    @ObservationIgnored private var _comments: XmlyComments?
+    @ObservationIgnored private var _anchor: XmlyAnchor?
 
     init(accountStore: AccountStore) {
         self.accountStore = accountStore
@@ -38,6 +40,8 @@ final class AppServices {
         _browse = nil
         _ranking = nil
         _history = nil
+        _comments = nil
+        _anchor = nil
     }
 
     func makeClient() throws -> XmlyClient {
@@ -82,6 +86,22 @@ final class AppServices {
         if let _history { return _history }
         let service = XmlyHistory(client: try makeClient())
         _history = service
+        return service
+    }
+
+    /// Phase 2 batch 1: comments (track comments + album reviews).
+    func comments() throws -> XmlyComments {
+        if let _comments { return _comments }
+        let service = XmlyComments(client: try makeClient())
+        _comments = service
+        return service
+    }
+
+    /// Phase 2 batch 1: anchors (profiles, albums/tracks, following).
+    func anchor() throws -> XmlyAnchor {
+        if let _anchor { return _anchor }
+        let service = XmlyAnchor(client: try makeClient())
+        _anchor = service
         return service
     }
 

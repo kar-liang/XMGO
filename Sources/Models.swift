@@ -6,6 +6,10 @@ import Foundation
 /// AnchorSearchResult. `Quota` is deliberately NOT ported (free-quota system
 /// dropped; the user listens with a paid membership account).
 ///
+/// Phase 2 batch 1 appended the comment/anchor data shapes (upstream
+/// `xmly_comments.dart` / `xmly_anchor.dart` keep their models in the API
+/// files; the shapes live here, their parsing in the service files).
+///
 /// Dart parses JSON by hand from `Map<String, dynamic>`, with very specific
 /// coercions (`_text`, `_count`, `_flag`, `xmlyPositive`, `_publicRaw`,
 /// `_cover`). Those coercions are reproduced here on top of a small
@@ -958,6 +962,147 @@ struct CatalogueLocationHint: Equatable {
     let sort: Int
     let indexInList: Int
     var absoluteOffset: Int { (page - 1) * pageSize + indexInList }
+}
+
+// MARK: - Comments (phase 2, upstream xmly_comments.dart)
+//
+// Plain data shapes only; the strict API validation/parsing lives in
+// XmlyComments.swift, mirroring upstream (whose fromApi factories sit in
+// the API file, not the models file). `createdAt` is the upstream
+// pre-formatted "yyyy-MM-dd HH:mm" string, exactly as upstream stores it.
+
+struct TrackComment: Identifiable, Equatable {
+    let id: String
+    var uid: String = ""
+    var author: String
+    var content: String
+    var createdAt: String
+    var likes: Int
+    var replyCount: Int
+    var parentAuthor: String = ""
+    var avatarUrl: URL? = nil
+    var liked: Bool = false
+
+    /// Upstream `withLike`: flips the flag and adjusts the counter by the
+    /// delta, clamped to 0...Int32.max.
+    func withLiked(_ value: Bool) -> TrackComment {
+        var copy = self
+        copy.likes = min(Int(Int32.max),
+                         max(0, likes + (value == liked ? 0 : value ? 1 : -1)))
+        copy.liked = value
+        return copy
+    }
+}
+
+struct TrackCommentPage {
+    let comments: [TrackComment]
+    let total: Int
+    let hasMore: Bool
+}
+
+struct AlbumReviewBadge: Equatable {
+    let icon: URL
+    var darkIcon: URL? = nil
+    let label: String
+    let aspectRatio: Double
+}
+
+struct AlbumReviewReply: Identifiable, Equatable {
+    let id: String
+    let commentId: String
+    var uid: String = ""
+    var author: String
+    var content: String
+    var createdAt: String
+    var avatarUrl: URL? = nil
+    var parentReplyId: String = ""
+    var parentReplyNickName: String = ""
+    var likes: Int? = nil
+    var region: String = ""
+    var badges: [AlbumReviewBadge] = []
+}
+
+struct AlbumReview: Identifiable, Equatable {
+    let id: String
+    var uid: String = ""
+    var author: String
+    var content: String
+    var createdAt: String
+    var replyCount: Int
+    var avatarUrl: URL? = nil
+    var likes: Int? = nil
+    var region: String = ""
+    var highQuality: Bool = false
+    var badges: [AlbumReviewBadge] = []
+    var previewReply: AlbumReviewReply? = nil
+}
+
+struct AlbumReviewPage {
+    let comments: [AlbumReview]
+    let page: Int
+    let pageSize: Int
+    let maxPageId: Int
+    let total: Int
+    var albumScore: Double? = nil
+    var allCommentsCount: Int? = nil
+    var albumValidScoreNum: Int? = nil
+    var recommendationScore: Double? = nil
+    var recommendationLabel: String = ""
+    var recommendationCount: Int? = nil
+    var recommendedRatio: Double? = nil
+    var neutralRatio: Double? = nil
+    var notRecommendedRatio: Double? = nil
+
+    var hasMore: Bool { page < maxPageId }
+}
+
+struct AlbumReviewRepliesPage {
+    let root: AlbumReview?
+    let replies: [AlbumReviewReply]
+    let page: Int
+    let pageSize: Int
+    let maxPageId: Int
+    let total: Int
+
+    var hasMore: Bool { page < maxPageId }
+}
+
+// MARK: - Anchor (phase 2, upstream xmly_anchor.dart)
+//
+// Same split as comments: data shapes here, parsing/validation in
+// XmlyAnchor.swift (upstream keeps both in the API file too).
+
+struct AnchorProfile: Identifiable, Equatable {
+    let uid: String
+    var nickname: String
+    var avatar: URL? = nil
+    var background: URL? = nil
+    var intro: String = ""
+    var verification: String = ""
+    var verified: Bool = false
+    var level: Int? = nil
+    var location: String = ""
+    var fans: Int? = nil
+    var following: Int? = nil
+    var albums: Int? = nil
+    var tracks: Int? = nil
+
+    var id: String { uid }
+}
+
+struct AnchorAlbum {
+    let album: Album
+    var playCount: Int? = nil
+    var createdAt: Date? = nil
+}
+
+struct AnchorContentPage<Item> {
+    let items: [Item]
+    let page: Int
+    let hasMore: Bool
+    var pageSize: Int = 20
+    var total: Int? = nil
+    var reportedTotal: Int? = nil
 }
 
 // MARK: - UNCERTAIN fields summary
