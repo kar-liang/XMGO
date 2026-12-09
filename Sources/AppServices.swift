@@ -1,0 +1,109 @@
+import Foundation
+
+// MARK: - App services (batch 5b: UI wiring)
+//
+// One XmlyClient (plus the service objects built on it) shared by every
+// page. Services are cached per account identity: the first access after
+// a login/logout rebuilds the whole stack, so the experience layer's
+// library membership scans never leak across accounts. Pages reach this
+// through `@Environment(AppServices.self)`; the account store itself
+// stays the single source of credentials (CredentialsProvider).
+
+@MainActor
+@Observable
+final class AppServices {
+    let accountStore: AccountStore
+
+    @ObservationIgnored private var identity: String?
+    @ObservationIgnored private var client: XmlyClient?
+    @ObservationIgnored private var _experience: XmlyExperience?
+    @ObservationIgnored private var _discovery: XmlyDiscovery?
+    @ObservationIgnored private var _browse: XmlyBrowse?
+    @ObservationIgnored private var _ranking: XmlyRanking?
+    @ObservationIgnored private var _history: XmlyHistory?
+
+    init(accountStore: AccountStore) {
+        self.accountStore = accountStore
+    }
+
+    var isLoggedIn: Bool { accountStore.isLoggedIn }
+
+    private func refreshIfNeeded() {
+        let current = accountStore.credentials?.identity ?? "anonymous"
+        if identity == current, client != nil { return }
+        identity = current
+        client = try? accountStore.makeClient()
+        _experience = nil
+        _discovery = nil
+        _browse = nil
+        _ranking = nil
+        _history = nil
+    }
+
+    func makeClient() throws -> XmlyClient {
+        refreshIfNeeded()
+        guard let client else {
+            throw XmlyException(code: "client_unavailable",
+                                message: "网络服务暂不可用，请稍后重试",
+                                definitive: true)
+        }
+        return client
+    }
+
+    func experience() throws -> XmlyExperience {
+        if let _experience { return _experience }
+        let service = XmlyExperience(client: try makeClient())
+        _experience = service
+        return service
+    }
+
+    func discovery() throws -> XmlyDiscovery {
+        if let _discovery { return _discovery }
+        let service = XmlyDiscovery(client: try makeClient())
+        _discovery = service
+        return service
+    }
+
+    func browse() throws -> XmlyBrowse {
+        if let _browse { return _browse }
+        let service = XmlyBrowse(client: try makeClient())
+        _browse = service
+        return service
+    }
+
+    func ranking() throws -> XmlyRanking {
+        if let _ranking { return _ranking }
+        let service = XmlyRanking(client: try makeClient())
+        _ranking = service
+        return service
+    }
+
+    func history() throws -> XmlyHistory {
+        if let _history { return _history }
+        let service = XmlyHistory(client: try makeClient())
+        _history = service
+        return service
+    }
+
+    /// Drops the experience layer's cached library scans (favourites /
+    /// subscriptions) after a mutation made elsewhere.
+    func invalidateLibrary() {
+        _experience?.invalidateLibrary()
+    }
+}
+
+/// SkipRecommendationProviding adapter so PlayerEngine can ask for album
+/// skip recommendations without owning a client: resolves the shared
+/// XmlyExperience lazily per call (identity changes included).
+final class ServicesSkipProvider: SkipRecommendationProviding {
+    private let services: AppServices
+
+    init(services: AppServices) {
+        self.services = services
+    }
+
+    func recommendation(albumId: String) async -> AlbumSkipRecommendation? {
+        let experience = await MainActor.run { try? self.services.experience() }
+        return await experience?.recommendation(albumId: albumId)
+    }
+}
