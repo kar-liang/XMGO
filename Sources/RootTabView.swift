@@ -1,13 +1,15 @@
 import Combine
 import SwiftUI
 
-/// App shell: three tabs (首页 / 我的 / 搜索) with the mini player in the
-/// iOS 26 tabViewBottomAccessory slot above the tab bar. Batch 5b wired
-/// the real pages (Home / Library + Search and Album pushed inside each
-/// tab's stack); batch 8 dropped the 发现 tab per user request and
-/// deleted DiscoveryView.swift outright. Services are built
-/// once here and shared via the environment, keyed to the account
-/// identity by AppServices.
+/// App shell: four tabs (首页 / 历史 / 我的 / 搜索) with the mini player
+/// in the iOS 26 tabViewBottomAccessory slot above the tab bar. Batch
+/// 5b wired the real pages (Home / Library + Search and Album pushed
+/// inside each tab's stack); batch 8 dropped the 发现 tab per user
+/// request and deleted DiscoveryView.swift outright. Batch 21 split
+/// 历史 out of 我的 into its own tab (HistoryView) between 首页 and
+/// 我的, per user request. Services are built once here and shared
+/// via the environment, keyed to the account identity by
+/// AppServices.
 struct RootTabView: View {
     @StateObject private var accountStore: AccountStore
     @State private var settingsStore: PlaybackSettingsStore
@@ -35,10 +37,13 @@ struct RootTabView: View {
             Tab("首页", systemImage: "house.fill", value: 0) {
                 HomeView()
             }
-            Tab("我的", systemImage: "person.crop.circle.fill", value: 1) {
+            Tab("历史", systemImage: "clock.arrow.circlepath", value: 1) {
+                HistoryView()
+            }
+            Tab("我的", systemImage: "person.crop.circle.fill", value: 2) {
                 LibraryView()
             }
-            Tab(value: 2, role: .search) {
+            Tab(value: 3, role: .search) {
                 NavigationStack {
                     SearchView()
                 }

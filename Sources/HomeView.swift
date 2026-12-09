@@ -6,8 +6,9 @@ import SwiftUI
 // per-channel tab bar per user request — the page always shows the
 // default (first) channel's home(pageId:) sections, with no channel
 // entry points （小说 / 相声 / 儿童 …) anywhere in the UI. The feed is
-// anonymous-friendly; the account button in the toolbar opens the
-// login sheet when logged out and the account page when logged in.
+// anonymous-friendly. (Batch 21: the toolbar account button that
+// used to sit here moved to 我的 — HomeView has no account entry,
+// no login/account sheets and no profile fetch anymore.)
 //
 // Batch 13 restyles the feed after MeloX's home page: each section is
 // a bold section title over a horizontally scrolling row of square
@@ -30,6 +31,8 @@ import SwiftUI
 // itself loads fine — the home entry just never rendered it). The
 // view nudges refreshProfile() when logged in without a profile;
 // that fetch is independent of the feed and never reloads it.
+// Batch 21 supersedes this: the entry (and its refreshProfile
+// nudge) moved to LibraryView's toolbar; see there.
 //
 // Batch 16 (0.4.3): a "now playing" row sits at the top of the feed,
 // above the first section, whenever the engine has a current track:
@@ -110,10 +113,6 @@ final class HomeFeedStore {
 struct HomeView: View {
     @Environment(AppServices.self) private var services
     @Environment(PlayerEngine.self) private var engine
-    @EnvironmentObject private var accountStore: AccountStore
-
-    @State private var showLogin = false
-    @State private var showAccount = false
 
     private var feed: HomeFeedStore { services.homeFeed }
 
@@ -145,69 +144,12 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("首页")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        if accountStore.isLoggedIn {
-                            showAccount = true
-                        } else {
-                            showLogin = true
-                        }
-                    } label: {
-                        accountButtonLabel
-                    }
-                    .accessibilityLabel(
-                        accountStore.isLoggedIn
-                            ? (accountStore.profile?.nickname ?? "账号")
-                            : "登录")
-                }
-            }
-            .sheet(isPresented: $showLogin) {
-                LoginView(store: accountStore)
-            }
-            .sheet(isPresented: $showAccount) {
-                AccountView()
-            }
             // Batch 14: no login-change reload handler anymore —
             // loadIfNeeded itself notices the identity change when
             // the view next appears, and does nothing otherwise.
+            // Batch 21: no toolbar / sheets here anymore — the
+            // account entry moved to 我的 (LibraryView).
             .task { await feed.loadIfNeeded(services: services) }
-            // Batch 15: the toolbar account entry shows the avatar
-            // once the profile is in; fetch it here if the account
-            // page hasn't already (refreshProfile no-ops logged out
-            // and swallows failures). This touches ONLY the profile
-            // — the feed keeps its batch-14 rule (pull-to-refresh
-            // or identity change only) and is never reloaded from
-            // here.
-            .task {
-                if accountStore.isLoggedIn, accountStore.profile == nil {
-                    await accountStore.refreshProfile()
-                }
-            }
-        }
-    }
-
-    /// Toolbar account entry (batch 15): once the profile has been
-    /// fetched and carries avatar candidates, the entry is the
-    /// user's own round avatar (32pt, the same candidate-fallback
-    /// chain as the account page). Before that — logged out, or
-    /// logged in with no profile / no avatar on the account — it
-    /// keeps the previous generic person-symbol label.
-    @ViewBuilder
-    private var accountButtonLabel: some View {
-        if accountStore.isLoggedIn,
-           let candidates = accountStore.profile?.avatarCandidates,
-           !candidates.isEmpty {
-            AvatarImageView(urls: candidates)
-                .frame(width: 32, height: 32)
-                .clipShape(Circle())
-        } else {
-            Label(
-                accountStore.isLoggedIn
-                    ? (accountStore.profile?.nickname ?? "已登录")
-                    : "登录",
-                systemImage: accountStore.isLoggedIn
-                    ? "person.crop.circle.fill" : "person.crop.circle")
         }
     }
 

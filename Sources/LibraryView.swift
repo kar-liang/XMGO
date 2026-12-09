@@ -27,10 +27,23 @@ import SwiftUI
 // HistoryProgressSink marks it dirty (the user listened to
 // something in this app, so its positions / order may be stale):
 // the data is swapped in place, with no spinner and no list flash.
+// Batch 21: 历史 left this page for its own bottom tab
+// (HistoryView.swift, between 首页 and 我的). The store below keeps
+// all three segments with their batch-19 indices — segment 1 is
+// history and is now driven by HistoryView, which also owns the
+// dirty-mark revalidation on appearance; this page's picker only
+// offers 订阅 (0) and 关注的主播 (2), and the batch-17 resume
+// machinery moved to HistoryView with the list. Also batch 21: the
+// toolbar account entry (avatar / login) moved here from HomeView
+// — not the refresh/login composite batch 13 removed, but the
+// account entry proper — and the view nudges refreshProfile() so
+// the avatar has data, exactly as HomeView used to.
 
 /// Process-lifetime 我的 state (batch 19): the three segments'
 /// items, paging cursors, per-segment load flags and the shared
-/// loading / error surface LibraryView renders. A segment counts as
+/// loading / error surface LibraryView / HistoryView render (the
+/// history segment belongs to HistoryView since batch 21, but its
+/// state stays here). A segment counts as
 /// loaded only for the account identity that fetched it, mirroring
 /// HomeFeedStore's rule; pull-to-refresh always re-fetches page 1.
 @MainActor
@@ -201,12 +214,11 @@ final class LibraryStore {
 
 struct LibraryView: View {
     @Environment(AppServices.self) private var services
-    @Environment(PlayerEngine.self) private var engine
     @EnvironmentObject private var accountStore: AccountStore
 
     @State private var segment = 0
     @State private var showLogin = false
-    @State private var statusText: String?
+    @State private var showAccount = false
 
     private var store: LibraryStore { services.library }
     private var currentIsEmpty: Bool { store.isEmpty(segment: segment) }
@@ -221,12 +233,33 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("我的")
-            // Batch 13: the top-right toolbar button (refresh when
-            // logged in, login when logged out) was removed by user
-            // request. Pull-to-refresh stays in every segment, and
-            // the logged-out guide below keeps its own login button.
+            // Batch 21: the top-right toolbar carries the account
+            // entry moved here from HomeView (batch 13 removed a
+            // different button — a refresh/login composite — and
+            // pull-to-refresh still stays in every segment; the
+            // logged-out guide below keeps its own login button).
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        if accountStore.isLoggedIn {
+                            showAccount = true
+                        } else {
+                            showLogin = true
+                        }
+                    } label: {
+                        accountButtonLabel
+                    }
+                    .accessibilityLabel(
+                        accountStore.isLoggedIn
+                            ? (accountStore.profile?.nickname ?? "账号")
+                            : "登录")
+                }
+            }
             .sheet(isPresented: $showLogin) {
                 LoginView(store: accountStore)
+            }
+            .sheet(isPresented: $showAccount) {
+                AccountView()
             }
             .task(id: accountStore.isLoggedIn) {
                 if accountStore.isLoggedIn {
@@ -238,23 +271,60 @@ struct LibraryView: View {
                     Task { await ensureLoaded() }
                 }
             }
+            // Batch 21 (was batch 15 on HomeView): the toolbar
+            // account entry shows the avatar once the profile is
+            // in; fetch it here if the account page hasn't already
+            // (refreshProfile no-ops logged out and swallows
+            // failures). This touches ONLY the profile.
+            .task {
+                if accountStore.isLoggedIn, accountStore.profile == nil {
+                    await accountStore.refreshProfile()
+                }
+            }
         }
     }
 
     /// Batch 19: every appearance / login / segment switch funnels
     /// here. loadIfNeeded makes it a no-op for segments that have
-    /// already loaded; the history segment additionally swaps in
-    /// fresh data when in-app playback dirtied it.
+    /// already loaded. (The history segment's dirty-mark
+    /// revalidation moved to HistoryView with the segment itself
+    /// in batch 21.)
     private func ensureLoaded() async {
         await store.loadIfNeeded(segment: segment, services: services)
-        await store.revalidateHistoryIfDirty(services: services)
+    }
+
+    /// Toolbar account entry (batch 15 on HomeView, moved here in
+    /// batch 21): once the profile has been fetched and carries
+    /// avatar candidates, the entry is the user's own round avatar
+    /// — at 44pt since batch 21, so the image fills the toolbar
+    /// button's glass circle instead of floating inside it at 32pt
+    /// with a white ring (AvatarImageView's image is scaledToFill,
+    /// so the bigger frame simply fills). Before that — logged out,
+    /// or logged in with no profile / no avatar on the account —
+    /// it keeps the generic person-symbol label.
+    @ViewBuilder
+    private var accountButtonLabel: some View {
+        if accountStore.isLoggedIn,
+           let candidates = accountStore.profile?.avatarCandidates,
+           !candidates.isEmpty {
+            AvatarImageView(urls: candidates)
+                .frame(width: 44, height: 44)
+                .clipShape(Circle())
+        } else {
+            Label(
+                accountStore.isLoggedIn
+                    ? (accountStore.profile?.nickname ?? "已登录")
+                    : "登录",
+                systemImage: accountStore.isLoggedIn
+                    ? "person.crop.circle.fill" : "person.crop.circle")
+        }
     }
 
     private var loginGuide: some View {
         ContentUnavailableView {
             Label("登录后查看我的", systemImage: "person.crop.circle")
         } description: {
-            Text("订阅更新、收听历史和关注的主播都需要登录你的喜马拉雅账号。")
+            Text("订阅更新和关注的主播都需要登录你的喜马拉雅账号。")
         } actions: {
             Button("去登录") { showLogin = true }
                 .buttonStyle(.glassProminent)
@@ -263,9 +333,12 @@ struct LibraryView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
+            // Batch 21: only 订阅 / 关注的主播 remain here — the
+            // tags keep their LibraryStore segment indices (0 / 2);
+            // 历史 is segment 1 in the store but lives in
+            // HistoryView now.
             Picker("我的", selection: $segment) {
                 Text("订阅").tag(0)
-                Text("历史").tag(1)
                 Text("关注的主播").tag(2)
             }
             .pickerStyle(.segmented)
@@ -273,13 +346,6 @@ struct LibraryView: View {
             .padding(.vertical, 8)
             .onChange(of: segment) {
                 Task { await ensureLoaded() }
-            }
-
-            if let statusText {
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, 4)
             }
 
             if store.isLoading && currentIsEmpty {
@@ -341,54 +407,6 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
             .refreshable { await store.refresh(segment: 0, services: services) }
-        case 1:
-            List {
-                if store.histItems.isEmpty {
-                    ContentUnavailableView("暂无历史", systemImage: "clock",
-                                           description: Text("听过的声音会显示在这里。"))
-                    .listRowSeparator(.hidden)
-                }
-                ForEach(store.histItems, id: \.trackId) { record in
-                    Button {
-                        Task { await resume(record) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            CoverImage(url: record.coverUrl, size: 46)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(record.title)
-                                    .font(.subheadline)
-                                    .lineLimit(2)
-                                Text(record.albumTitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                if record.duration > 0 {
-                                    ProgressView(
-                                        value: min(1, max(0, record.position / record.duration)))
-                                        .tint(.accentColor)
-                                }
-                                Text("听到 \(formatPlaybackTime(record.position))")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .onAppear {
-                        if record.trackId == store.histItems.last?.trackId {
-                            Task { await store.loadMore(segment: 1, services: services) }
-                        }
-                    }
-                }
-                if store.isPaging || !store.histHasMore {
-                    if !store.histItems.isEmpty {
-                        PagingFooterView(isLoading: store.isPaging, hasMore: store.histHasMore)
-                    }
-                }
-            }
-            .listStyle(.plain)
-            .refreshable { await store.refresh(segment: 1, services: services) }
         default:
             List {
                 if store.followingProfiles.isEmpty {
@@ -445,69 +463,5 @@ struct LibraryView: View {
             .listStyle(.plain)
             .refreshable { await store.refresh(segment: 2, services: services) }
         }
-    }
-
-    // MARK: actions
-
-    private func resume(_ record: HistoryRecord) async {
-        do {
-            let history = try services.history()
-            let hint = try await history.locateTrack(
-                albumId: record.albumId, trackId: record.trackNumber)
-            let client = try services.makeClient()
-            let ascending = hint.sort == 0
-            // Batch 17: hint.page / hint.indexInList are coordinates in
-            // the PC show endpoint's 30-per-page system; the catalogue
-            // endpoint pages xmlyAlbumPageSize (200) at a time. The two
-            // systems must not be mixed — see the file header. Use the
-            // hint only for its absolute offset: which catalogue page
-            // should hold the track. Then load catalogue pages from
-            // page 1 in the catalogue's own paging (so the queue holds
-            // the whole book up to that page, like the album page's
-            // resume) and find the track by ID; if the offset's sort
-            // assumption was off, keep paging until it shows up or the
-            // book runs out.
-            let targetPage = hint.absoluteOffset / xmlyAlbumPageSize + 1
-            var tracks: [Track] = []
-            var total = 0
-            var loadedPage = 0
-            while loadedPage < targetPage || tracks.count < total {
-                let page = try await client.album(
-                    albumId: record.albumId, page: loadedPage + 1,
-                    ascending: ascending)
-                loadedPage = page.page
-                total = page.total
-                let known = Set(tracks.map(\.id))
-                let fresh = page.tracks.filter { !known.contains($0.id) }
-                tracks.append(contentsOf: fresh)
-                if tracks.contains(where: { $0.id == record.trackId }) { break }
-                if fresh.isEmpty { break }
-            }
-            guard let index = tracks.firstIndex(where: { $0.id == record.trackId }) else {
-                throw XmlyException(code: "locate_failed",
-                                    message: "定位失败，已改用单集播放")
-            }
-            engine.play(tracks: tracks, startIndex: index,
-                        sourceAlbumId: record.albumId)
-            let pager = AlbumQueuePager(
-                albumId: record.albumId, ascending: ascending,
-                services: services, nextPage: loadedPage + 1,
-                loadedCount: tracks.count, total: total)
-            engine.queueExtender = { await pager.next() }
-            engine.seek(to: record.position)
-        } catch {
-            do {
-                let track = try await services.makeClient().track(
-                    trackId: record.trackNumber)
-                engine.play(track: track)
-                engine.seek(to: record.position)
-            } catch {
-                statusText = describe(error)
-            }
-        }
-    }
-
-    private func describe(_ error: Error) -> String {
-        (error as? XmlyException)?.message ?? error.localizedDescription
     }
 }
