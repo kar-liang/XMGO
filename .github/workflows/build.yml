@@ -7,12 +7,22 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     permissions:
       contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          ls /Applications | grep -i xcode || true
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XC" ]; then echo "No Xcode 26 found on this runner image"; exit 1; fi
+          echo "Selecting $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -25,7 +35,7 @@ jobs:
       - name: Set build number
         run: |
           sed -i '' 's/CURRENT_PROJECT_VERSION: "1"/CURRENT_PROJECT_VERSION: "${{ github.run_number }}"/' project.yml
-          VERSION=$(grep 'MARKETING_VERSION:' project.yml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          VERSION=$(grep 'MARKETING_VERSION:' project.yml | head -1 | sed 's/.*\"\(.*\)\".*/\1/')
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "App version: $VERSION (build ${{ github.run_number }})"
 
