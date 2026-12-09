@@ -41,6 +41,15 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
+      - name: Add background audio mode
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/XMGO.app"
+          PLIST="$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST"
+
       - name: Package IPA
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/XMGO.app"
