@@ -1,13 +1,19 @@
+import AVKit
+import MediaPlayer
 import SwiftUI
 
-/// Full-screen player + mini player (batch 4). Ported subset of upstream
-/// `lib/pages/player_panel.dart` (3200 lines): cover, title, draggable
-/// progress, transport, and the speed / sleep-timer / queue / skip panels
-/// (upstream player_queue_panel.dart 566, playback_speed_control.dart
-/// 307). NOT ported: the custom volume controls (iOS system volume is
-/// used instead), download actions and manuscript/comments entries
-/// (later batches). Styling follows the app's iOS 26 Liquid Glass shell:
-/// native glass on the transport cluster and the mini player capsule.
+/// Full-screen player + mini player. Batch 4 ported the subset of
+/// upstream `lib/pages/player_panel.dart` (cover, title, draggable
+/// progress, transport, speed / sleep-timer / queue / skip panels).
+/// Batch 7 restyles the full-screen page in the Apple Music (iOS 26)
+/// player language — the same design language MeloX uses: an ambient
+/// background washed from the cover's average colour, a large cover
+/// that breathes with play/pause, a thin progress bar with remaining
+/// time and a quality badge, large white transport glyphs, a system
+/// volume row, and a bottom icon row (manuscript / comments / AirPlay /
+/// queue). Page 2 swaps the cover for the track's manuscript
+/// (XmlyManuscript). The mini player is unchanged since batch 4.
+/// Design is re-implemented here; no third-party player code is used.
 
 func formatPlaybackTime(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
@@ -120,6 +126,113 @@ struct CoverImage: View {
     }
 }
 
+// MARK: - Ambient background (batch 7)
+
+/// Average-colour extraction for the ambient background: the cover is
+/// drawn into a 1×1 RGBA bitmap context with high-quality interpolation
+/// (which averages it), slightly darkened for white-text legibility.
+/// Cached per track id; any failure keeps the neutral fallback.
+@MainActor
+@Observable
+final class CoverColorExtractor {
+    private(set) var color: Color = CoverColorExtractor.fallback
+
+    @ObservationIgnored private var currentKey: String?
+    @ObservationIgnored private static var cache: [String: Color] = [:]
+
+    static let fallback = Color(red: 0.15, green: 0.15, blue: 0.17)
+
+    func update(track: Track?) {
+        guard let track, let url = track.coverUrl else {
+            currentKey = nil
+            color = Self.fallback
+            return
+        }
+        let key = track.id
+        if key == currentKey { return }
+        currentKey = key
+        if let cached = Self.cache[key] {
+            color = cached
+            return
+        }
+        Task { [weak self] in
+            let extracted = await Self.extract(from: url)
+            guard let self, self.currentKey == key else { return }
+            if let extracted {
+                Self.cache[key] = extracted
+                self.color = extracted
+            }
+        }
+    }
+
+    private nonisolated static func extract(from url: URL) async -> Color? {
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let image = UIImage(data: data),
+              let cgImage = image.cgImage else { return nil }
+        var pixel: [UInt8] = [0, 0, 0, 255]
+        let drawn = pixel.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: 1, height: 1,
+                bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.interpolationQuality = .high
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn else { return nil }
+        return Color(red: Double(pixel[0]) / 255 * 0.8,
+                     green: Double(pixel[1]) / 255 * 0.8,
+                     blue: Double(pixel[2]) / 255 * 0.8)
+    }
+}
+
+/// The full-screen ambient wash: black base + a gradient from the
+/// cover colour down to near-black, crossfaded per track.
+private struct AmbientBackground: View {
+    let color: Color
+    let seed: String
+
+    var body: some View {
+        ZStack {
+            Color.black
+            LinearGradient(
+                colors: [color, color.opacity(0.5), Color.black.opacity(0.94)],
+                startPoint: .top, endPoint: .bottom)
+                .id(seed)
+                .transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.6), value: seed)
+        .ignoresSafeArea()
+    }
+}
+
+// MARK: - System volume + AirPlay wrappers (batch 7)
+
+private struct SystemVolumeView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: .zero)
+        view.showsRouteButton = false
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+
+private struct AirPlayRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .white
+        view.activeTintColor = .white
+        view.backgroundColor = .clear
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
 // MARK: - Full player
 
 struct PlayerView: View {
@@ -129,81 +242,61 @@ struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var panel: Panel?
+    @State private var page: Page = .cover
+    @State private var showComments = false
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
+    @State private var extractor = CoverColorExtractor()
     // Batch 5b engagement state (favourite / like for the current track).
     @State private var isFavorite = false
     @State private var isLiked = false
     @State private var likeCount: Int?
     @State private var favoriteCount: Int?
+    // Batch 7 manuscript state for the current track.
+    @State private var manuscript: ManuscriptDocument?
+    @State private var manuscriptLoaded = false
+    @State private var manuscriptLoading = false
+    @State private var manuscriptError: String?
 
     private enum Panel: String, Identifiable {
         case speed, sleep, queue, skip
         var id: String { rawValue }
     }
 
+    private enum Page {
+        case cover, manuscript
+    }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            ZStack {
+                AmbientBackground(
+                    color: extractor.color,
+                    seed: engine.currentTrack?.id ?? "none")
                 if let track = engine.currentTrack {
-                    CoverImage(url: track.coverUrl, size: 232)
-                        .shadow(radius: 12, y: 6)
-                        .padding(.top, 8)
-                    VStack(spacing: 4) {
-                        Text(track.title)
-                            .font(.title3.weight(.semibold))
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                        Text(subtitle(for: track))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    progressSection
-                    transportSection
-                    secondarySection
-                    if services.isLoggedIn {
-                        engagementSection(track: track)
-                    }
-                    // Phase 2: comments are readable anonymously, so the
-                    // entry is always shown; the comments page itself
-                    // gates writing behind login.
-                    NavigationLink {
-                        TrackCommentsView(track: track)
-                    } label: {
-                        secondaryLabel(title: "评论", systemImage: "text.bubble")
-                    }
-                    .buttonStyle(.plain)
-                    if let error = engine.errorMessage {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                        Button("重试") { engine.retry() }
-                            .font(.footnote.weight(.medium))
-                    } else if let status = engine.statusMessage {
-                        Text(status)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    if page == .cover {
+                        coverPage(track: track)
+                            .transition(.opacity)
+                    } else {
+                        manuscriptPage(track: track)
+                            .transition(.opacity)
                     }
                 } else {
-                    ContentUnavailableView(
-                        "未在播放",
-                        systemImage: "waveform",
-                        description: Text("从首页、发现或书架选一集开始听。"))
+                    emptyState
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 24)
-            .navigationBarTitleDisplayMode(.inline)
+            .animation(.easeInOut(duration: 0.35), value: page)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
                         dismiss()
                     } label: {
                         Image(systemName: "chevron.down")
+                            .foregroundStyle(.white)
                     }
                 }
             }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(item: $panel) { panel in
                 switch panel {
                 case .speed: SpeedPanel()
@@ -212,34 +305,539 @@ struct PlayerView: View {
                 case .skip: SkipPanel()
                 }
             }
+            .navigationDestination(isPresented: $showComments) {
+                if let track = engine.currentTrack {
+                    TrackCommentsView(track: track)
+                }
+            }
+            .onAppear {
+                extractor.update(track: engine.currentTrack)
+            }
+            .onChange(of: engine.currentTrack?.id) { _, _ in
+                scrubbing = false
+                extractor.update(track: engine.currentTrack)
+            }
             .task(id: engine.currentTrack?.id) {
                 await loadEngagement()
             }
+            .task(id: engine.currentTrack?.id) {
+                await loadManuscript()
+            }
         }
+    }
+
+    // MARK: Page 1 — cover
+
+    private func coverPage(track: Track) -> some View {
+        GeometryReader { geometry in
+            let side = min(geometry.size.width - 56, 330)
+            VStack(spacing: 0) {
+                dragHandle
+                Spacer(minLength: 12)
+                bigCover(track: track, side: side)
+                Spacer(minLength: 22)
+                titleRow(track: track)
+                progressSection
+                    .padding(.top, 20)
+                transportSection
+                    .padding(.top, 12)
+                volumeRow
+                    .padding(.top, 16)
+                statusArea
+                Spacer(minLength: 10)
+                bottomBar
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 12)
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+    }
+
+    private var dragHandle: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.35))
+            .frame(width: 38, height: 5)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity)
+    }
+
+    private func bigCover(track: Track, side: CGFloat) -> some View {
+        AsyncImage(url: track.coverUrl) { phase in
+            switch phase {
+            case .success(let image):
+                image.resizable().scaledToFill()
+            default:
+                ZStack {
+                    Color.white.opacity(0.12)
+                    Image(systemName: "waveform")
+                        .font(.largeTitle)
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: .black.opacity(0.45), radius: 28, x: 0, y: 14)
+        // Apple Music behaviour: full size while playing, shrunk when
+        // paused, spring between the two.
+        .scaleEffect(engine.isPlaying ? 1 : 0.86)
+        .animation(.spring(response: 0.55, dampingFraction: 0.8),
+                   value: engine.isPlaying)
+    }
+
+    private func titleRow(track: Track) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(track.title)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                Text(subtitle(for: track))
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Menu {
+                if services.isLoggedIn {
+                    Button {
+                        Task { await toggleFavorite(track) }
+                    } label: {
+                        Label(favoriteMenuTitle,
+                              systemImage: isFavorite ? "heart.fill" : "heart")
+                    }
+                    Button {
+                        Task { await toggleLiked(track) }
+                    } label: {
+                        Label(likeMenuTitle,
+                              systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    }
+                }
+                Button {
+                    panel = .speed
+                } label: {
+                    Label("倍速 \(speedLabel)",
+                          systemImage: "gauge.with.dots.needle.33percent")
+                }
+                Button {
+                    panel = .sleep
+                } label: {
+                    Label(sleepMenuTitle, systemImage: "timer")
+                }
+                Button {
+                    panel = .skip
+                } label: {
+                    Label("跳过片头片尾", systemImage: "forward.frame.fill")
+                }
+                Picker("循环模式", selection: loopModeBinding) {
+                    ForEach(LoopMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+        }
+    }
+
+    private var favoriteMenuTitle: String {
+        favoriteCount.map { "\(formatXmlyCount($0)) 收藏" } ?? "收藏"
+    }
+
+    private var likeMenuTitle: String {
+        likeCount.map { "\(formatXmlyCount($0)) 点赞" } ?? "点赞"
+    }
+
+    private var sleepMenuTitle: String {
+        engine.sleepRequest == nil ? "定时关闭" : "定时关闭（进行中）"
+    }
+
+    // MARK: Page 2 — manuscript
+
+    private func manuscriptPage(track: Track) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            dragHandle
+            HStack(spacing: 12) {
+                CoverImage(url: track.coverUrl, size: 56)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(subtitle(for: track))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 16)
+            manuscriptBody
+                .padding(.top, 18)
+            progressSection
+                .padding(.top, 14)
+            transportSection
+                .padding(.top, 12)
+            bottomBar
+                .padding(.top, 14)
+        }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder
+    private var manuscriptBody: some View {
+        if let manuscript {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(Array(manuscript.blocks.enumerated()),
+                            id: \.offset) { _, block in
+                        switch block {
+                        case .paragraph(let text):
+                            Text(text)
+                                .font(.system(size: 17))
+                                .lineSpacing(9)
+                                .foregroundStyle(.white.opacity(0.94))
+                        case .image(let url):
+                            manuscriptImage(url: url)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else if let manuscriptError {
+            manuscriptMessage(
+                systemImage: "exclamationmark.triangle",
+                text: manuscriptError, retry: true)
+        } else if manuscriptLoaded {
+            manuscriptMessage(
+                systemImage: "doc.text", text: "本集暂无文稿", retry: false)
+        } else {
+            VStack(spacing: 12) {
+                Spacer()
+                ProgressView()
+                    .tint(.white)
+                Text("正在加载文稿…")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.6))
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func manuscriptMessage(systemImage: String, text: String,
+                                   retry: Bool) -> some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: systemImage)
+                .font(.system(size: 30))
+                .foregroundStyle(.white.opacity(0.55))
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+            if retry {
+                Button("重试") {
+                    Task { await loadManuscript() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .glassEffect(.regular.interactive(), in: Capsule())
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func manuscriptImage(url: URL) -> some View {
+        AsyncImage(url: url) { phase in
+            switch phase {
+            case .success(let image):
+                image.resizable().scaledToFit()
+            case .failure:
+                EmptyView()
+            default:
+                HStack {
+                    Spacer()
+                    ProgressView().tint(.white)
+                    Spacer()
+                }
+                .padding(.vertical, 12)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func loadManuscript() async {
+        guard let track = engine.currentTrack else {
+            manuscript = nil
+            manuscriptLoaded = true
+            return
+        }
+        manuscriptLoading = true
+        manuscriptError = nil
+        do {
+            let service = try services.manuscript()
+            let document = try await service.manuscript(trackId: track.number)
+            guard engine.currentTrack?.id == track.id else { return }
+            manuscript = document
+            manuscriptLoaded = true
+        } catch {
+            guard engine.currentTrack?.id == track.id else { return }
+            manuscriptError = (error as? XmlyException)?.message ?? "文稿加载失败"
+        }
+        manuscriptLoading = false
+    }
+
+    // MARK: Shared sections
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "waveform")
+                .font(.system(size: 44))
+                .foregroundStyle(.white.opacity(0.6))
+            Text("未在播放")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Text("从首页、发现或书架选一集开始听。")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        .padding(.horizontal, 28)
+    }
+
+    private var displayedPosition: Double {
+        scrubbing ? scrubPosition : engine.position
+    }
+
+    private var progressFraction: Double {
+        guard engine.duration > 0 else { return 0 }
+        return min(1, max(0, displayedPosition / engine.duration))
+    }
+
+    private var remainingTime: Double {
+        max(0, engine.duration - displayedPosition)
+    }
+
+    private var progressSection: some View {
+        VStack(spacing: 6) {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.28))
+                        .frame(height: scrubbing ? 7 : 5)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: geometry.size.width * progressFraction,
+                               height: scrubbing ? 7 : 5)
+                    if scrubbing {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 13, height: 13)
+                            .offset(x: geometry.size.width * progressFraction - 6.5)
+                    }
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            scrubbing = true
+                            let ratio = min(1, max(0, value.location.x / geometry.size.width))
+                            scrubPosition = ratio * max(engine.duration, 1)
+                        }
+                        .onEnded { _ in
+                            engine.seek(to: scrubPosition)
+                            scrubbing = false
+                        })
+            }
+            .frame(height: 22)
+            HStack(alignment: .center) {
+                Text(formatPlaybackTime(displayedPosition))
+                Spacer()
+                centerBadge
+                Spacer()
+                Text("-" + formatPlaybackTime(remainingTime))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.75))
+        }
+    }
+
+    @ViewBuilder
+    private var centerBadge: some View {
+        if engine.sleepRequest != nil, let remaining = engine.sleepRemaining {
+            Label("定时 \(formatPlaybackTime(remaining))", systemImage: "timer")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.white.opacity(0.88))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .glassEffect(.regular, in: Capsule())
+        } else if let quality = engine.currentQuality {
+            Text(qualityLabel(quality))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.white.opacity(0.88))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .glassEffect(.regular, in: Capsule())
+        }
+    }
+
+    private func qualityLabel(_ quality: String) -> String {
+        if quality.contains("_128") { return "高品质" }
+        if quality.contains("_64") { return "标准品质" }
+        if quality.contains("_32") || quality.contains("_24") { return "流畅品质" }
+        return quality.uppercased()
+    }
+
+    private var transportSection: some View {
+        HStack(spacing: 0) {
+            Button {
+                engine.skipBackward()
+            } label: {
+                Image(systemName: skipSymbol(backward: true))
+                    .font(.system(size: 27))
+            }
+            Spacer()
+            Button {
+                engine.previous()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 36))
+            }
+            Spacer()
+            Button {
+                engine.togglePlayPause()
+            } label: {
+                if engine.isBuffering {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(1.4)
+                        .frame(width: 62, height: 62)
+                } else {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 58))
+                }
+            }
+            Spacer()
+            Button {
+                engine.next()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 36))
+            }
+            Spacer()
+            Button {
+                engine.skipForward()
+            } label: {
+                Image(systemName: skipSymbol(backward: false))
+                    .font(.system(size: 27))
+            }
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+    }
+
+    private func skipSymbol(backward: Bool) -> String {
+        let seconds = backward
+            ? settingsStore.global.seekBackwardSeconds
+            : settingsStore.global.seekForwardSeconds
+        let named = [5, 10, 15, 30, 45, 60, 75, 90]
+        let direction = backward ? "gobackward" : "goforward"
+        return named.contains(seconds) ? "\(direction).\(seconds)" : direction
+    }
+
+    private var volumeRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.fill")
+                .font(.caption)
+            SystemVolumeView()
+                .frame(height: 30)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.caption)
+        }
+        .foregroundStyle(.white.opacity(0.75))
+        .padding(.horizontal, 6)
+    }
+
+    @ViewBuilder
+    private var statusArea: some View {
+        if let error = engine.errorMessage {
+            HStack(spacing: 10) {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                Button("重试") { engine.retry() }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+            .padding(.top, 14)
+        } else if let status = engine.statusMessage {
+            Text(status)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.6))
+                .padding(.top, 14)
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            bottomButton(
+                systemImage: "text.alignleft", label: "文稿",
+                active: page == .manuscript) {
+                    page = page == .manuscript ? .cover : .manuscript
+                }
+            Spacer()
+            bottomButton(
+                systemImage: "text.bubble", label: "评论", active: false) {
+                    showComments = true
+                }
+            Spacer()
+            AirPlayRoutePicker()
+                .frame(width: 44, height: 44)
+            Spacer()
+            bottomButton(
+                systemImage: "list.bullet", label: "队列", active: false) {
+                    panel = .queue
+                }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    @ViewBuilder
+    private func bottomButton(systemImage: String, label: String,
+                              active: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if active {
+                // MeloX / Apple Music: the active page icon sits in a
+                // filled white disc.
+                Image(systemName: systemImage)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.black)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(Color.white))
+            } else {
+                Image(systemName: systemImage)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     // MARK: Engagement (batch 5b: favourite / like)
-
-    private func engagementSection(track: Track) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                Task { await toggleFavorite(track) }
-            } label: {
-                secondaryLabel(
-                    title: favoriteCount.map { "\(formatXmlyCount($0)) 收藏" } ?? "收藏",
-                    systemImage: isFavorite ? "heart.fill" : "heart")
-                .foregroundStyle(isFavorite ? .red : .primary)
-            }
-            Button {
-                Task { await toggleLiked(track) }
-            } label: {
-                secondaryLabel(
-                    title: likeCount.map { "\(formatXmlyCount($0)) 点赞" } ?? "点赞",
-                    systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                .foregroundStyle(isLiked ? Color.accentColor : .primary)
-            }
-        }
-    }
 
     private func loadEngagement() async {
         guard services.isLoggedIn, let track = engine.currentTrack,
@@ -278,147 +876,6 @@ struct PlayerView: View {
 
     private func subtitle(for track: Track) -> String {
         [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    private var displayedPosition: Double {
-        scrubbing ? scrubPosition : engine.position
-    }
-
-    private var progressSection: some View {
-        VStack(spacing: 4) {
-            Slider(
-                value: Binding(
-                    get: { displayedPosition },
-                    set: { scrubPosition = $0 }),
-                in: 0...max(engine.duration, 1),
-                onEditingChanged: { editing in
-                    if editing {
-                        scrubbing = true
-                        scrubPosition = engine.position
-                    } else {
-                        engine.seek(to: scrubPosition)
-                        scrubbing = false
-                    }
-                })
-            HStack {
-                Text(formatPlaybackTime(displayedPosition))
-                Spacer()
-                if engine.sleepRequest != nil, let remaining = engine.sleepRemaining {
-                    Label("定时 \(formatPlaybackTime(remaining))",
-                          systemImage: "timer")
-                }
-                Spacer()
-                Text(formatPlaybackTime(engine.duration))
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private var transportSection: some View {
-        HStack(spacing: 28) {
-            Button {
-                engine.skipBackward()
-            } label: {
-                Image(systemName: skipSymbol(backward: true))
-                    .font(.title2)
-            }
-            Button {
-                engine.previous()
-            } label: {
-                Image(systemName: "backward.end.fill")
-                    .font(.title2)
-            }
-            Button {
-                engine.togglePlayPause()
-            } label: {
-                if engine.isBuffering {
-                    ProgressView()
-                        .frame(width: 34, height: 34)
-                } else {
-                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 34))
-                }
-            }
-            .padding(14)
-            .glassEffect(.regular.interactive(), in: Circle())
-            Button {
-                engine.next()
-            } label: {
-                Image(systemName: "forward.end.fill")
-                    .font(.title2)
-            }
-            Button {
-                engine.skipForward()
-            } label: {
-                Image(systemName: skipSymbol(backward: false))
-                    .font(.title2)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func skipSymbol(backward: Bool) -> String {
-        let seconds = backward
-            ? settingsStore.global.seekBackwardSeconds
-            : settingsStore.global.seekForwardSeconds
-        let named = [5, 10, 15, 30, 45, 60, 75, 90]
-        let direction = backward ? "gobackward" : "goforward"
-        return named.contains(seconds) ? "\(direction).\(seconds)" : direction
-    }
-
-    private var secondarySection: some View {
-        HStack(spacing: 12) {
-            Menu {
-                Picker("播放方式", selection: loopModeBinding) {
-                    ForEach(LoopMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-            } label: {
-                secondaryLabel(
-                    title: settingsStore.global.loopMode.label,
-                    systemImage: settingsStore.global.loopMode.systemImage)
-            }
-            Button {
-                panel = .speed
-            } label: {
-                secondaryLabel(
-                    title: speedLabel,
-                    systemImage: "gauge.with.dots.needle.33percent")
-            }
-            Button {
-                panel = .sleep
-            } label: {
-                secondaryLabel(
-                    title: engine.sleepRequest == nil ? "定时" : "定时中",
-                    systemImage: "timer")
-            }
-            Button {
-                panel = .skip
-            } label: {
-                secondaryLabel(title: "跳过片头片尾", systemImage: "forward.frame.fill")
-            }
-            Button {
-                panel = .queue
-            } label: {
-                secondaryLabel(title: "队列", systemImage: "list.bullet")
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func secondaryLabel(title: String, systemImage: String) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: systemImage)
-                .font(.body)
-            Text(title)
-                .font(.caption2)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var speedLabel: String {
