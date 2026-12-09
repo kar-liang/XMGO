@@ -186,8 +186,9 @@ struct LibraryView: View {
                     Button {
                         engine.play(tracks: favTracks, startIndex: index)
                     } label: {
-                        TrackRowView(track: track, isFavorite: true,
-                                     isCurrent: engine.currentTrack?.id == track.id)
+                        TrackRowView(track: track,
+                                     isCurrent: engine.currentTrack?.id == track.id,
+                                     isFavorite: true)
                     }
                     .buttonStyle(.plain)
                     .onAppear {
