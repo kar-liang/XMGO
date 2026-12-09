@@ -108,10 +108,13 @@ final class XmlyHistory {
     static func signature(_ params: [String: String]) -> String {
         var text = params.keys.sorted().map { "\($0)=\(params[$0]!)&" }.joined()
         text += signatureMaterial
-        let lowered = String(text.unicodeScalars.map { scalar in
-            (scalar.value >= 65 && scalar.value <= 90)
-                ? UnicodeScalar(scalar.value + 32)! : scalar
-        })
+        var loweredScalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            loweredScalars.append(
+                (scalar.value >= 65 && scalar.value <= 90)
+                    ? UnicodeScalar(scalar.value + 32)! : scalar)
+        }
+        let lowered = String(loweredScalars)
         return XmlyCrypto.md5Hex(lowered)
     }
 
@@ -394,7 +397,8 @@ final class XmlyHistory {
         for (index, raw) in rows.enumerated() {
             guard let row = raw.objectValue else { throw invalid }
             if try id(row["trackId"]) != trackId { continue }
-            if offset >= 0 || (try id(row["albumId"])) != albumId { throw invalid }
+            let rowAlbumId = try id(row["albumId"])
+            if offset >= 0 || rowAlbumId != albumId { throw invalid }
             offset = index
         }
         if offset < 0 { throw invalid }
