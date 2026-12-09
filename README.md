@@ -888,6 +888,57 @@ AppServices.swift、RootTabView.swift、XMGOApp.swift、project.yml;
       全、队尾停在「已听到最新一集」；「···」菜单只剩三项；旧
       版本持久化的设置 JSON（含已删字段）读入不崩。
 
+## 当前进度（第十二批：0.3.1 修复批——音量行对齐 + 移除 Live Activity，2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号平衡自检（全部
+> 触碰文件通过），**未编译验证**；真编译以 CI 结果为准。本批未用
+> 任何真实账号凭据做测试。
+
+0.3.0 真机反馈后的两项修复：
+
+1. **音量行对齐 MeloX**（PlayerView）：此前音量行两个喇叭图标用
+   `.caption` 字号、行高不固定，MPVolumeView 的 frame 由 SwiftUI
+   独立测算，图标与滑杆不在同一中线（图标偏低）。改为严格居中
+   一行：整行与每个子项同为固定 30pt 高、HStack
+   `alignment: .center`——左 `speaker.fill` 14pt、右
+   `speaker.wave.3.fill` 18pt（图标带固定宽高 frame），颜色改
+   半透白 `white.opacity(0.55)`，与 MeloX 一致；滑杆本体仍是
+   MPVolumeView 原生呈现（大白胶囊滑块 + 细轨道）。AirPlay 不在
+   此行（仍在底部图标行中位，第十一批定案不动）。
+2. **移除 Live Activity，灵动岛改走系统 Now Playing**：第十批的
+   自有 Live Activity 在真机上与系统 Now Playing **双份并存**——
+   回桌面后主岛是系统 Now Playing（App 图标 + 波形，正常），
+   自有活动被挤成右侧一个独立小圆（封面），呈分裂显示。MeloX
+   没有自有实时活动、灵动岛完全走系统呈现且正常，故本批整体
+   拆除自有实现，灵动岛与锁屏统一由 MPNowPlayingInfoCenter 呈现
+   （NowPlaying.swift 本来就正常，零改动）。拆除清单：
+   - project.yml：删 `XMGOActivityWidget` target、app target 对
+     它的 dependencies、app Info 的 `NSSupportsLiveActivities`；
+     工程回到单 target。MARKETING_VERSION（0.3.1）与版本键绑定
+     （`$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`）
+     未动；
+   - 删 `Widgets/` 整目录、`Sources/PlaybackActivity.swift`、
+     `Sources/PlaybackActivityAttributes.swift`；
+   - PlayerEngine：删全部 6 处 `PlaybackActivityController` 钩子
+     （stop 的 end、play/pause/fireSleep 的 sync、apply 的 sync
+     及其注释、concludeAtQueueEnd 的 end），引擎其余逻辑零改动；
+   - 深链 `xmgo://player` 与 onOpenURL 处理保留（无害，日后可
+     用），XMGOApp / RootTabView 中仅改注释去掉 Live Activity
+     措辞。全仓 grep 确认无 PlaybackActivity / ActivityKit /
+   WidgetKit 代码残留（仅 project.yml 与两处注释保留一句历史
+   说明）。
+
+**待真机验证清单**（新增，第十二批）：
+
+- [ ] 音量行：左右喇叭图标与滑杆轨道在同一水平中线（对照
+      MeloX 截图）；拖动滑块调音量正常，行高无跳动。
+- [ ] 灵动岛回归系统呈现：回桌面后岛内只有系统 Now Playing
+      一套（左 App/封面 + 右波形），不再出现右侧独立小圆；锁屏
+      为系统播放卡片，播停/上下集/进度拖动照常。
+- [ ] 回归项：播放/暂停/切集/定时关闭/队尾停止行为与 0.3.0 一
+      致（摘钩子未伤引擎）；冷启动启动页、队列变形、音质切换
+      不受影响。
+
 ## 下一批计划（第五批（下）：UI 主线接线，页面级）【已完成，见上】
 
 数据层已就位（XmlyClient + Experience/Discovery/History +
