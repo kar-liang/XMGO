@@ -79,8 +79,6 @@ struct TrackCommentsView: View {
     @State private var isPaging = false
     @State private var errorText: String?
     @State private var statusText: String?
-    @State private var draft = ""
-    @State private var sending = false
     @State private var showLogin = false
 
     private var myUid: String? { accountStore.credentials?.uid }
@@ -122,7 +120,6 @@ struct TrackCommentsView: View {
         }
         .navigationTitle("评论")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { composerBar }
         .sheet(isPresented: $showLogin) {
             LoginView(store: accountStore)
         }
@@ -170,43 +167,6 @@ struct TrackCommentsView: View {
         }
     }
 
-    @ViewBuilder
-    private var composerBar: some View {
-        if accountStore.isLoggedIn {
-            HStack(spacing: 10) {
-                TextField("发表评论", text: $draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...4)
-                Button {
-                    Task { await send() }
-                } label: {
-                    if sending {
-                        ProgressView()
-                    } else {
-                        Text("发送").fontWeight(.medium)
-                    }
-                }
-                .disabled(sending
-                          || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
-        } else {
-            HStack {
-                Text("登录后发表评论")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("去登录") { showLogin = true }
-                    .buttonStyle(.glassProminent)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
-        }
-    }
-
     // MARK: actions
 
     private func toggleLike(_ comment: TrackComment) async {
@@ -233,22 +193,6 @@ struct TrackCommentsView: View {
         } catch {
             statusText = describe(error)
         }
-    }
-
-    private func send() async {
-        let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty, !sending else { return }
-        sending = true
-        do {
-            try await services.comments().create(
-                trackId: track.number, content: content)
-            draft = ""
-            statusText = nil
-            await reload()
-        } catch {
-            statusText = describe(error)
-        }
-        sending = false
     }
 
     private func replace(_ comment: TrackComment) {
