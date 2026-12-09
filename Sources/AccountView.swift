@@ -269,6 +269,11 @@ struct PlaybackSettingsFormView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                // Batch 18: speed is per-album; this row is only the
+                // default for albums without their own stored speed.
+                Text("只对没有单独设过倍速的专辑生效；在播放页里改的倍速只记给当时在听的那本专辑。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("跳过片头片尾（全局）") {
                 Stepper("片头 \(settingsStore.global.skipIntroSeconds) 秒",

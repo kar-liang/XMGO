@@ -125,7 +125,7 @@ struct TrackRowView: View {
                         Text("第\(episode)集")
                     }
                     if track.isPaid == true {
-                        Text("付费")
+                        Text("VIP")
                             .foregroundStyle(.orange)
                     }
                     if isFavorite {

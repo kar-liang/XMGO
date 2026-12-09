@@ -5,7 +5,7 @@ options:
     iOS: "26.0"
 settings:
   base:
-    MARKETING_VERSION: "0.4.2"
+    MARKETING_VERSION: "0.4.3"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
@@ -26,7 +26,7 @@ targets:
     info:
       path: XMGO/Info.plist
       properties:
-        CFBundleDisplayName: XMGO
+        CFBundleDisplayName: 喜马 Lite
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIApplicationSceneManifest:
