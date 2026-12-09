@@ -5,7 +5,9 @@ import Observation
 /// `lib/services/playback_policy.dart` (561 lines; juzinailao/XMGO @
 /// 3a28338, AGPL-3.0-or-later) — the *settings* half of that file. The
 /// runtime policy (per-track skip/resume decisions, sleep arming) lives in
-/// PlayerEngine.swift as `PlaybackPolicy`, like upstream.
+/// PlayerEngine.swift as `PlaybackPolicy`, like upstream. (Batch 11 cut
+/// the seek-step / loop-mode / autoNext settings again — see the note on
+/// PlaybackSettings itself.)
 ///
 /// Deliberate deviations, all consequences of the dropped systems:
 /// - `volume` / `masterVolume` / `masterMuted` are NOT ported: playback
@@ -18,49 +20,33 @@ import Observation
 ///   below clamps instead, which is friendlier for UI steppers/sliders.
 ///   The valid ranges themselves are upstream's.
 
-// MARK: - Loop mode (upstream loopMode string values)
-
-enum LoopMode: String, Codable, CaseIterable {
-    case off
-    case single
-    case all
-    case shuffle
-
-    var label: String {
-        switch self {
-        case .off: return "顺序播放"
-        case .single: return "单曲循环"
-        case .all: return "列表循环"
-        case .shuffle: return "随机播放"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .off: return "arrow.right"
-        case .single: return "repeat.1"
-        case .all: return "repeat"
-        case .shuffle: return "shuffle"
-        }
-    }
-}
-
 // MARK: - PlaybackSettings (upstream PlaybackSettings.resolve)
+//
+// Batch 11 removals (user decision — this is an audiobook player):
+// - Loop modes (off/single/all/shuffle) and the shuffle picker are gone;
+//   the engine always plays sequentially and stops at the queue end.
+// - The 15-second seek-forward/backward step settings are gone with the
+//   feature itself.
+// - `autoNext` is gone as a setting: advancing to the next episode is
+//   the fixed behaviour now.
+// Persisted JSON from older builds may still carry those keys; Codable
+// simply ignores them.
 
 struct PlaybackSettings: Codable, Equatable {
     var speed: Double = 1
     var skipIntroSeconds: Int = 0
     var skipOutroSeconds: Int = 0
-    var seekBackwardSeconds: Int = 15
-    var seekForwardSeconds: Int = 15
-    var autoNext: Bool = true
     var disableLocalResume: Bool = false
-    var loopMode: LoopMode = .off
+    /// Batch 11: preferred stream quality (a raw XmlyClient quality
+    /// name such as "m4a_128" / "mp3_64"). Nil = automatic (the best
+    /// tier the resolve returns). Only a preference: when a track does
+    /// not offer the tier, resolve falls back to the best available and
+    /// the player badge shows the *actual* tier.
+    var preferredQuality: String? = nil
 
     // Upstream valid ranges (PlaybackSettings.resolve).
     static let speedRange: ClosedRange<Double> = 0.5...3
     static let skipRange: ClosedRange<Int> = 0...3600
-    static let seekRange: ClosedRange<Int> = 1...300
 
     /// Upstream validates and throws; this port clamps (see header).
     func clamped() -> PlaybackSettings {
@@ -70,10 +56,10 @@ struct PlaybackSettings: Codable, Equatable {
             : 1
         copy.skipIntroSeconds = min(max(skipIntroSeconds, 0), Self.skipRange.upperBound)
         copy.skipOutroSeconds = min(max(skipOutroSeconds, 0), Self.skipRange.upperBound)
-        copy.seekBackwardSeconds = min(max(seekBackwardSeconds, Self.seekRange.lowerBound),
-                                       Self.seekRange.upperBound)
-        copy.seekForwardSeconds = min(max(seekForwardSeconds, Self.seekRange.lowerBound),
-                                      Self.seekRange.upperBound)
+        if let quality = copy.preferredQuality,
+           !XmlyClient.qualities.contains(quality) {
+            copy.preferredQuality = nil
+        }
         return copy
     }
 }
@@ -151,55 +137,6 @@ struct SleepRequest: Codable, Equatable {
         copy.minutes = min(max(minutes, Self.minutesRange.lowerBound),
                            Self.minutesRange.upperBound)
         return copy
-    }
-}
-
-// MARK: - Shuffle (upstream PlaybackShuffle)
-
-/// Shuffle without immediate repeats, with a history so previous/next
-/// walk back and forth through what actually played. Faithful port of
-/// upstream `PlaybackShuffle.pick`, except it returns nil instead of
-/// throwing when the current track is not in the item list.
-final class PlaybackShuffle {
-    private var items: [String] = []
-    private var remaining: [String] = []
-    private var history: [String] = []
-    private var cursor = 0
-
-    func reset() {
-        items = []
-        remaining = []
-        history = []
-        cursor = 0
-    }
-
-    func pick(items newItems: [String], current: String, previous: Bool = false) -> String? {
-        guard !newItems.isEmpty, newItems.contains(current) else { return nil }
-        if newItems != items || history.isEmpty || history[cursor] != current {
-            items = newItems
-            history = [current]
-            cursor = 0
-            remaining = newItems.filter { $0 != current }.shuffled()
-        }
-        if previous {
-            if cursor > 0 { cursor -= 1 }
-            return history[cursor]
-        }
-        if cursor + 1 < history.count {
-            cursor += 1
-            return history[cursor]
-        }
-        if remaining.isEmpty {
-            remaining = items.filter { $0 != current }.shuffled()
-        }
-        let next = remaining.isEmpty ? current : remaining.removeLast()
-        history.append(next)
-        cursor += 1
-        if history.count > 5000 {
-            history.removeFirst()
-            cursor -= 1
-        }
-        return next
     }
 }
 

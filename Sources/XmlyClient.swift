@@ -23,7 +23,8 @@ import Foundation
 /// - `withBalanceChange`, `withReadPolicy` zone machinery and
 ///   `externallyRetried` (no callers in this subset; read retries are
 ///   internal to `request`).
-/// - `fetchManuscript` (phase 2), library mutations (favourite/like/
+/// - `fetchManuscript` (ported in batch 7, dropped again in batch 11
+///   by user decision), library mutations (favourite/like/
 ///   subscribe — phase 2), and the HttpLog diagnostics/fingerprint plumbing
 ///   (paid-authorization failures surface the original error, without the
 ///   diagnostic field dump).
@@ -1380,6 +1381,56 @@ final class XmlyClient {
         if !closed && !expired { storeUrl(entry) }
         remember(track)
         return makeResolvedAudio(entry: entry, track: track)
+    }
+
+    /// Batch 11: the quality tiers a track's play-info actually offers,
+    /// best first, as raw quality names — the data behind the player's
+    /// quality switcher. Uses the same candidate extraction as
+    /// `resolve` (playUrl64 / playUrl32 direct links, plus the encrypted
+    /// playUrlList that only logged-in responses carry), minus the paid
+    /// endpoint fallback, whose tier depends on a separate pay request
+    /// and so is not listed here. Anonymous responses therefore report
+    /// at most mp3_64 / mp3_32; the richer m4a tiers appear once the
+    /// baseInfo payload includes playUrlList.
+    func availableQualities(trackId: String) async throws -> [String] {
+        if closed {
+            throw XmlyException(code: "client_closed", message: "连接已关闭",
+                                definitive: true)
+        }
+        let number = try xmlyIdentifier(trackId)
+        let info = try await trackInfo(number)
+        try Self.matchingId(info, number: number)
+        let track = withCatalogueMetadata(try Track(fromApi: info))
+        var found = Set<String>()
+        let authorized = track.isPaid == false || track.isAuthorized == true
+        if authorized {
+            if let raw = info["playUrl64"]?.stringValue, !raw.isEmpty {
+                found.insert("mp3_64")
+            }
+            if let raw = info["playUrl32"]?.stringValue, !raw.isEmpty {
+                found.insert("mp3_32")
+            }
+        }
+        if authorized && credentials != nil {
+            var urlsValue = info["playUrlList"]
+            if let text = urlsValue?.stringValue,
+               let data = text.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                urlsValue = decoded
+            }
+            if let value = urlsValue, !value.isNull,
+               case .array(let list) = value {
+                for item in list {
+                    guard let entry = item.objectValue,
+                          let type = entry["type"]?.stringValue,
+                          Self.qualities.contains(type.lowercased()),
+                          let raw = entry["url"]?.stringValue, !raw.isEmpty
+                    else { continue }
+                    found.insert(type.lowercased())
+                }
+            }
+        }
+        return Self.qualities.filter { found.contains($0) }
     }
 
     private func makeResolvedAudio(entry: CachedAudio, track: Track) -> ResolvedAudio {

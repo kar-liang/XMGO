@@ -23,8 +23,6 @@ final class NowPlayingController {
     var onNextTrack: (@MainActor () -> Void)?
     var onPreviousTrack: (@MainActor () -> Void)?
     var onSeek: (@MainActor (TimeInterval) -> Void)?
-    /// Signed skip in seconds (MPSkipInterval events).
-    var onSkip: (@MainActor (TimeInterval) -> Void)?
     var onRateChange: (@MainActor (Double) -> Void)?
 
     private let infoCenter = MPNowPlayingInfoCenter.default()
@@ -67,22 +65,12 @@ final class NowPlayingController {
             self?.dispatch { $0.onSeek?(position) }
             return .success
         }
-        commandCenter.skipForwardCommand.addTarget { [weak self] event in
-            guard let event = event as? MPSkipIntervalCommandEvent else {
-                return .commandFailed
-            }
-            let interval = event.interval
-            self?.dispatch { $0.onSkip?(interval) }
-            return .success
-        }
-        commandCenter.skipBackwardCommand.addTarget { [weak self] event in
-            guard let event = event as? MPSkipIntervalCommandEvent else {
-                return .commandFailed
-            }
-            let interval = -event.interval
-            self?.dispatch { $0.onSkip?(interval) }
-            return .success
-        }
+        // Batch 11: the skip-forward / skip-backward interval commands
+        // are deliberately NOT registered — the 15-second skip feature
+        // was removed by user decision, so the lock screen offers only
+        // play / pause / previous / next / seek / rate.
+        commandCenter.skipForwardCommand.isEnabled = false
+        commandCenter.skipBackwardCommand.isEnabled = false
         commandCenter.changePlaybackRateCommand.supportedPlaybackRates =
             [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as [NSNumber]
         commandCenter.changePlaybackRateCommand.addTarget { [weak self] event in
@@ -108,14 +96,9 @@ final class NowPlayingController {
     /// changes, play/pause transitions and (throttled) position ticks.
     func update(track: Track?, isPlaying: Bool, rate: Double,
                 position: TimeInterval, duration: TimeInterval,
-                canNext: Bool, canPrevious: Bool,
-                skipForwardSeconds: Int, skipBackwardSeconds: Int) {
+                canNext: Bool, canPrevious: Bool) {
         commandCenter.nextTrackCommand.isEnabled = canNext
         commandCenter.previousTrackCommand.isEnabled = canPrevious
-        commandCenter.skipForwardCommand.preferredIntervals =
-            [NSNumber(value: skipForwardSeconds)]
-        commandCenter.skipBackwardCommand.preferredIntervals =
-            [NSNumber(value: skipBackwardSeconds)]
         commandCenter.changePlaybackRateCommand.isEnabled = track != nil
 
         guard let track else {

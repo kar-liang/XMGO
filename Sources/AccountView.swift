@@ -128,20 +128,9 @@ struct PlaybackSettingsFormView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("快进 / 快退步长") {
-                Stepper("快进 \(settingsStore.global.seekForwardSeconds) 秒",
-                        value: forwardBinding, in: 5...90, step: 5)
-                Stepper("快退 \(settingsStore.global.seekBackwardSeconds) 秒",
-                        value: backwardBinding, in: 5...90, step: 5)
-            }
-            Section("播放方式") {
-                Picker("循环模式", selection: loopBinding) {
-                    ForEach(LoopMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                Toggle("播完自动下一集", isOn: autoNextBinding)
-            }
+            // Batch 11: the seek-step section and the 播放方式 section
+            // (loop mode / auto-next) were removed with those features;
+            // playback is fixed sequential now.
         }
         .navigationTitle("播放设置")
         .navigationBarTitleDisplayMode(.inline)
@@ -166,23 +155,4 @@ struct PlaybackSettingsFormView: View {
                 set: { value in settingsStore.updateGlobal { $0.skipOutroSeconds = value } })
     }
 
-    private var forwardBinding: Binding<Int> {
-        Binding(get: { settingsStore.global.seekForwardSeconds },
-                set: { value in settingsStore.updateGlobal { $0.seekForwardSeconds = value } })
-    }
-
-    private var backwardBinding: Binding<Int> {
-        Binding(get: { settingsStore.global.seekBackwardSeconds },
-                set: { value in settingsStore.updateGlobal { $0.seekBackwardSeconds = value } })
-    }
-
-    private var loopBinding: Binding<LoopMode> {
-        Binding(get: { settingsStore.global.loopMode },
-                set: { value in settingsStore.updateGlobal { $0.loopMode = value } })
-    }
-
-    private var autoNextBinding: Binding<Bool> {
-        Binding(get: { settingsStore.global.autoNext },
-                set: { value in settingsStore.updateGlobal { $0.autoNext = value } })
-    }
 }
