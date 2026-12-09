@@ -1,0 +1,126 @@
+{
+  "generatedBy": "Original upstream XmlyCrypto Dart code (juzinailao/XMGO @ 3a283388765967ee7a4f45c1bcce1dd880aec9ff), run under Dart SDK in tools/crypto-harness. lib/api/xmly_crypto.dart and lib/models/xmly_models.dart are verbatim copies (md5 f91bd7cd8a443c560ce1500e8a447599 / 072a8da6c910ea6caa7ff0de5f207172); only lib/services/app_log.dart is a trace() stub because the original needs Flutter plugins.",
+  "generatedAt": "2026-12-09T02:17:04.641754Z",
+  "aesEcbEncryptDecrypt": [
+    {
+      "name": "play_baseInfo_params",
+      "key": "playKey",
+      "inputJson": "{\"device\":\"android\",\"trackId\":\"123456\"}",
+      "ciphertext": "oZjyg4zawJpVk_n0M99yaoGOs46EKK5Qg-0VIFT7GjhgRZD0dXA5NKKK0BeBf2IA\n",
+      "decryptExpectedPlaintext": "{\"device\":\"android\",\"trackId\":\"123456\"}",
+      "roundTripVerifiedInHarness": true
+    },
+    {
+      "name": "play_chinese_and_number",
+      "key": "playKey",
+      "inputJson": "{\"device\":\"android\",\"trackId\":\"987654321\",\"title\":\"喜马拉雅测试\",\"page\":2}",
+      "ciphertext": "oZjyg4zawJpVk_n0M99yapbyFU2cHSGJ7JGihAkgPYB47M9Twyp8L6fOZuDBw9ngIbE8MUcAxRxU\ntqQJFYH-jkfyPJIkBx9CLoQJhH-IEpyOcu2N19bY2LMd6d3uKa2i\n",
+      "decryptExpectedPlaintext": "{\"device\":\"android\",\"trackId\":\"987654321\",\"title\":\"喜马拉雅测试\",\"page\":2}",
+      "roundTripVerifiedInHarness": true
+    },
+    {
+      "name": "duration_quota_plaintext",
+      "key": "durationKey",
+      "inputJson": "{\"quota\":\"1800|1700000000000\"}",
+      "ciphertext": "IG0oc68pUA3F2c_NiVaDw7FaKGSJDwS-cxu4ZPFQ-SM=\n",
+      "decryptExpectedPlaintext": "{\"quota\":\"1800|1700000000000\"}",
+      "roundTripVerifiedInHarness": true
+    },
+    {
+      "name": "play_long_payload",
+      "key": "playKey",
+      "inputJson": "{\"device\":\"android\",\"trackId\":\"55555\",\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "ciphertext": "oZjyg4zawJpVk_n0M99yapCzTr26xY6lzH2b-wwZWKVGhm-PWOiL3fH9jWwWhpXsZOAl_hoQs1Jw\nVn2CynAJhGTgJf4aELNScFZ9gspwCYRk4CX-GhCzUnBWfYLKcAmEZOAl_hoQs1JwVn2CynAJhGTg\nJf4aELNScFZ9gspwCYRk4CX-GhCzUnBWfYLKcAmEZOAl_hoQs1JwVn2CynAJhGTgJf4aELNScFZ9\ngspwCYRk4CX-GhCzUnBWfYLKcAmEZOAl_hoQs1JwVn2CynAJhGTgJf4aELNScFZ9gspwCYRk4CX-\nGhCzUnBWfYLKcAmEa8Q99IRF7d_Ai6PaUu2bDg==\n",
+      "decryptExpectedPlaintext": "{\"device\":\"android\",\"trackId\":\"55555\",\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "roundTripVerifiedInHarness": true
+    }
+  ],
+  "paidMediaUrl": [
+    {
+      "name": "paid_m4a_subpath",
+      "craftedFrom": {
+        "filename": "2024/06/abc123XYZ.m4a",
+        "epPlaintext": "buykey123-0123456789abcdef0123456789abcdef-tokenXYZ-1700000000"
+      },
+      "metadata": {
+        "fileId": "4XoTP7zlDdvFMi3D5eWKmRit9insMfyx+qdZA05apgY=",
+        "ep": "A3ne0gnZKbcKVY1ucJJmUHRDvD9Lt6GYOwu2u1qLNnPIATHF7rxkAf7dc4ZYUHeQLTdpPfbq0PHZfWQGzNc=",
+        "domain": "https://media.example.com",
+        "apiVersion": "1.3.24",
+        "duration": 182
+      },
+      "uid": "12345678",
+      "expectedUrl": "https://media.example.com/download/1.3.24/2024/06/abc123XYZ.m4a?buy_key=buykey123&duration=182&sign=0123456789abcdef0123456789abcdef&timestamp=1700000000&token=tokenXYZ&uid=12345678&is_charge=true"
+    },
+    {
+      "name": "paid_mp3_flat",
+      "craftedFrom": {
+        "filename": "track_98765.mp3",
+        "epPlaintext": "k9X2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-T0ken_ABC-1799999999"
+      },
+      "metadata": {
+        "fileId": "21hJ9zLGi1/wkA1UaAkl7w==",
+        "ep": "CjX/i0HBeeRYGdw+I8AzBCMV5WdLtKOdPwzn6wnZYyefV2id7vNTVfDeMK12eVHTRFkKKf7k2fjQdA==",
+        "domain": "https://audiopay.example.net",
+        "apiVersion": "2.0.1",
+        "duration": 3600
+      },
+      "uid": "87654321",
+      "expectedUrl": "https://audiopay.example.net/download/2.0.1/track_98765.mp3?buy_key=k9X2&duration=3600&sign=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&timestamp=1799999999&token=T0ken_ABC&uid=87654321&is_charge=true"
+    },
+    {
+      "name": "paid_http_domain",
+      "craftedFrom": {
+        "filename": "a/b-c_d.e/000111.m4a",
+        "epPlaintext": "buy-00000000000000000000000000000000-tok-10000000000"
+      },
+      "metadata": {
+        "fileId": "wD8yNGhPqgYg22ccidpwlskXzNgjnCjFz6SNVaGTmh8=",
+        "ep": "A3nelFyQKLUJSI1vcpFiVXJEtDYa5fLMbl22uliIMnbOBjnMoqpoDraKbsIHCyLORV4DIA==",
+        "domain": "http://media.example.com",
+        "apiVersion": "1.0.0",
+        "duration": 59
+      },
+      "uid": "42",
+      "expectedUrl": "http://media.example.com/download/1.0.0/a/b-c_d.e/000111.m4a?buy_key=buy&duration=59&sign=00000000000000000000000000000000&timestamp=10000000000&token=tok&uid=42&is_charge=true"
+    }
+  ],
+  "freshTicket": {
+    "note": "freshTicket uses Random.secure() and DateTime.now() inside the original code, so no golden bytes exist. The harness generated real tickets with the original code and verified them independently (decode -> recompute sha256 over payload+TAC+ticketMaterial+suffix, check md5(uid|deviceId) identity block and suffix). A Swift port must pass the same structural verification.",
+    "credentials": {
+      "token": "12345678&AbC_token-xyz",
+      "deviceId": "device-001",
+      "uid": "12345678"
+    },
+    "defaultAttributes": {
+      "ticket": "TACaxi6IE0KosN1DTdW49SyIjQRcUNuFeP6_Cpz8H5qtlSyIKjO-vhcKblsMsz2-uj7TvT81-vs7F1RamHRqA3j2jHSKv1jb20ueGltYWxheWEudGluZy5saXRlITEuMy4yNCEzLjQuMTAuMyFiPWxpdGUmcz1saXRlX3RyYWNrX3BsYXlfdXJsJiZ1PTEyMzQ1Njc4",
+      "expectedSuffix": "com.ximalaya.ting.lite!1.3.24!3.4.10.3!b=lite&s=lite_track_play_url&&u=12345678",
+      "suffixMatches": true,
+      "sha256DigestMatches": true,
+      "identityMd5Matches": true,
+      "payloadSecondsBigEndian": 1796782624
+    },
+    "playAttributes": {
+      "ticket": "TACaxi6IE0KosN1DTdW49SyIjQRcUM8SH34eU9yQH0ExnIKnawJ6WrmzyVpCljGMpybYJGLAVBeKOxJqW311OhapF3BPwNjb20ueGltYWxheWEudGluZy5saXRlITEuMy4yNCEzLjQuMTAuMyFiPWxpdGUmcz1wbGF5JnU9MTIzNDU2Nzg",
+      "expectedSuffix": "com.ximalaya.ting.lite!1.3.24!3.4.10.3!b=lite&s=play&u=12345678",
+      "suffixMatches": true,
+      "sha256DigestMatches": true,
+      "identityMd5Matches": true,
+      "payloadSecondsBigEndian": 1796782624
+    }
+  },
+  "md5": [
+    {
+      "input": "",
+      "md5Hex": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    {
+      "input": "abc",
+      "md5Hex": "900150983cd24fb0d6963f7d28e17f72"
+    },
+    {
+      "input": "喜马拉雅",
+      "md5Hex": "37a635f96a5a56329fa52cbc755911e1"
+    }
+  ]
+}
