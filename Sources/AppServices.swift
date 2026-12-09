@@ -23,6 +23,7 @@ final class AppServices {
     @ObservationIgnored private var _history: XmlyHistory?
     @ObservationIgnored private var _comments: XmlyComments?
     @ObservationIgnored private var _anchor: XmlyAnchor?
+    @ObservationIgnored private var _manuscript: XmlyManuscript?
 
     init(accountStore: AccountStore) {
         self.accountStore = accountStore
@@ -42,6 +43,7 @@ final class AppServices {
         _history = nil
         _comments = nil
         _anchor = nil
+        _manuscript = nil
     }
 
     func makeClient() throws -> XmlyClient {
@@ -102,6 +104,16 @@ final class AppServices {
         if let _anchor { return _anchor }
         let service = XmlyAnchor(client: try makeClient())
         _anchor = service
+        return service
+    }
+
+    /// Batch 7: track manuscripts for the player's manuscript page.
+    /// The endpoint is anonymous, but the service rides the shared
+    /// client like the others and is rebuilt on identity changes.
+    func manuscript() throws -> XmlyManuscript {
+        if let _manuscript { return _manuscript }
+        let service = XmlyManuscript(client: try makeClient())
+        _manuscript = service
         return service
     }
 
