@@ -25,6 +25,9 @@ jobs:
       - name: Set build number
         run: |
           sed -i '' 's/CURRENT_PROJECT_VERSION: "1"/CURRENT_PROJECT_VERSION: "${{ github.run_number }}"/' project.yml
+          VERSION=$(grep 'MARKETING_VERSION:' project.yml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "App version: $VERSION (build ${{ github.run_number }})"
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -69,6 +72,6 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0-${{ github.run_number }}
-          name: XMGO v0.1.0 (build ${{ github.run_number }})
+          tag_name: v${{ env.APP_VERSION }}-${{ github.run_number }}
+          name: XMGO v${{ env.APP_VERSION }} (build ${{ github.run_number }})
           files: XMGO.ipa
