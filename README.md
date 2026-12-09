@@ -781,6 +781,113 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
       后台音频（UIBackgroundModes 由 CI PlistBuddy 步骤复核）、
       竖屏锁定与既往版本一致，无启动异常。
 
+## 当前进度（第十一批：播放页细节六条 + 启动页，2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号平衡自检（全部
+> 触碰文件通过），**未编译验证**；真编译以 CI 结果为准。本批未用
+> 任何真实账号凭据做测试（音质查证用的是匿名免费集，见第 4 条）。
+
+用户逐条确认的播放页细节定案，逐条落实：
+
+1. **播放页全屏铺满**：RootTabView 的呈现由 `.sheet` 改为
+   `.fullScreenCover`（MiniPlayer 点击与灵动岛深链两条打开路径共用
+   同一 `showPlayer` 状态，一并生效），氛围背景铺到屏幕边缘；删
+   左上角 chevron 关闭钮（连同工具栏一并去掉）。关闭靠下拉手势：
+   `DragGesture` 只挂在封面与队列头部区域（竖直方向占优才计入，
+   与进度条 scrub、队列列表滚动互不抢），整个内容随手指下移，
+   过 110pt 阈值 dismiss、否则弹簧回弹；顶部 grabber 小横条保留
+   作提示。
+2. **文稿下线 + 去掉 15 秒快进快退**：播放页文稿切换钮与文稿页
+   整段删除，`Sources/XmlyManuscript.swift` 文件删除，
+   AppServices.manuscript() 访问器删除（第七批的文稿功能就此下
+   线）。快进/快退：删播放页两个旋转箭头钮与引擎的
+   skipForward/skipBackward；NowPlaying 注销 skipForward/
+   skipBackward 远程命令（显式 isEnabled=false），锁屏只剩播放/
+   暂停/上一集/下一集/seek/倍速；PlaybackSettings 的
+   seekForwardSeconds/seekBackwardSeconds 字段与账号页设置表单的
+   步长一节一并清除。控制行只剩上一集/播放暂停/下一集三键居中。
+3. **底部图标行三件套**：顺序固定 评论（左）/ AirPlay（中）/
+   队列（右），统一裸图标（白色 glyph、19pt medium、无圆圈底，
+   44pt 点击区）。唯一例外是队列激活态（第 6 条）的白色实心圆。
+   标题行「···」菜单钮保持玻璃圆钮不动。
+4. **音质胶囊做成真切换（条件项，先验后做）**。查证结论：**接口
+   返回多档**。证据：① upstream 原版 `_resolveOnce` 的候选收集
+   本就是多档——playUrl64（mp3_64)/playUrl32（mp3_32）直链 +
+   登录态才读的加密 playUrlList（按 `_qualities =
+   [m4a_128, m4a_64, mp3_64, mp3_32, m4a_24]` 过滤），原版
+   resolve 本带 requestedQuality 参数；② 匿名探针实测（免费专辑
+   71762301 首集 577684673 的 `/mobile/track` 响应）：playUrl64
+   与 playUrl32 是两条不同的真实直链（64k/32k 两档），playUrlList
+   匿名为 null——该字段只在登录态 baseInfo 响应里出现（含
+   m4a_128 等更高档）。实现：PlaybackSettings 新增
+   `preferredQuality`（持久化，nil=自动）；引擎每次 resolve 带上
+   偏好（偏好档不存在时 resolve 既有逻辑自动回退最佳档，徽标显
+   示实际档）；XmlyClient 新增 `availableQualities(trackId:)`
+   （与 resolve 同口径提取候选档名，不含付费接口兜底档）；胶囊
+   改为按钮，点开 QualityPanel 列「自动 + 本集实际可用档位」，
+   选中即持久化并按偏好从当前进度重新 resolve 续播
+   （manualReplay 起播，不重跑片头跳过/续播点规则），切集沿用
+   偏好。**该位置不再显示定时倒计时胶囊**（用户明确不要），定
+   时状态只在「···」菜单的定时项（进行中）体现。
+5. **播放模式全删 + 点赞去掉**：删「···」菜单的循环模式组；
+   PlayerEngine 固定顺序播放（播完自动下一集、跨页补全、队尾停
+   止），删除 advanceOrder、PlaybackShuffle（类本体一并删）、
+   PlaybackSettings.loopMode 与 autoNext 字段、账号页「播放方
+   式」一节；autoNext 语义并入固定行为。删播放页点赞（菜单项、
+   isLiked/likeCount、loadEngagement、toggleLiked 全删，不再调
+   trackCounts)；服务层 XmlyExperience.setLiked 保留不动，评论
+   区内部的评论点赞未动。删后「···」菜单只剩：跳过片头片尾 /
+   定时关闭 / 倍速。
+6. **队列改 MeloX 式原地变形**：删 QueuePanel 弹层；改为
+   PlayerView 内部状态——点队列钮后，大封面经
+   matchedGeometryEffect 缩到左上角 60pt 小封面，标题/主播移到
+   其右侧（紧凑版式）、右侧保留「···」钮，下方浮现队列列表
+   （opacity + 上移过渡，弹簧 response 0.45），进度条/控制行/
+   音量行/底部图标行保持原位，队列钮变白色实心圆激活态；再点
+   队列钮反向变回。列表：分区标题「播放队列（N)」；行 = 小封
+   面 + 集标题 + 主播名，右侧当前集波形标（播放中动效）、其他
+   集时长；打开自动滚到当前集、切集跟随滚动；点行跳播且队列保
+   持打开。**用户追加修正**：新队列行不挂左滑删集、不做拖拽把
+   手——行只做点播跳播；引擎的 removeFromQueue 能力保留，只不
+   在此 UI 暴露。
+7. **启动页**：素材 SplashCat.imageset（1320×2868 猫图）+
+   SplashOrange.colorset（#EA552D）已在工程内。XMGOApp 用 App
+   级 @State 在 RootTabView 之上盖 ZStack overlay：橙色打底 +
+   猫图 scaledToFill 铺满忽略安全区，停留 1.0 秒后 0.35s 淡出
+   移除；只在进程冷启动出现（无 scenePhase 参与，后台切回不重
+   现）；overlay 设 allowsHitTesting(false）不拦截下层，首页在
+   底下照常加载，深链逻辑不经 overlay。系统启动屏打底：
+   project.yml 的 app Info properties 新增 `UILaunchScreen:
+   {UIColorName: SplashOrange}`（XcodeGen 嵌套字典表达，YAML 已
+   校验），避免应用内启动页出现前闪白/闪黑。
+
+改动文件：PlayerView.swift（重构）、PlayerEngine.swift、
+PlaybackSettings.swift、NowPlaying.swift、XmlyClient.swift（新增
+availableQualities)、AccountView.swift（设置表单删两节）、
+AppServices.swift、RootTabView.swift、XMGOApp.swift、project.yml;
+删除：Sources/XmlyManuscript.swift、PlayerView 内的 QueuePanel。
+
+**待真机验证清单**（新增，第十一批）：
+
+- [ ] 全屏下滑关闭手势：封面/队列头部下拉跟手、过阈值关闭、
+      未过阈值回弹；与进度条拖动、队列列表滚动不冲突；深链从灵
+      动岛拉起的也是全屏页。
+- [ ] 队列变形动画手感：封面缩放位移平滑（matchedGeometry 无
+      跳帧/闪烁）、列表淡入上移与控制区不动的层次感；队列打开时
+      自动定位当前集、切集跟随滚动；点行跳播后队列保持打开。
+- [ ] 音质切换续播对齐：登录态打开音质面板，档位列表与该集实
+      际提供的档一致（付费集应出现 m4a_128 等高档）；切换后从当
+      前进度续播、无明显跳变；所选档不存在的集自动回退最佳档且
+      徽标显示实际档；重启 App 后偏好仍在。
+- [ ] 锁屏控制只剩播放/暂停/上一集/下一集（无快进快退钮）；
+      耳机线控同理。
+- [ ] 启动页：冷启动停留约 1 秒的观感、淡出与首页的衔接是否顺
+      滑；系统启动屏橙色打底生效（猫图出现前不见白/黑闪）；从
+      后台切回不重现启动页。
+- [ ] 回归项：固定顺序播放——播完自动下一集、长专辑跨页补
+      全、队尾停在「已听到最新一集」；「···」菜单只剩三项；旧
+      版本持久化的设置 JSON（含已删字段）读入不崩。
+
 ## 下一批计划（第五批（下）：UI 主线接线，页面级）【已完成，见上】
 
 数据层已就位（XmlyClient + Experience/Discovery/History +
