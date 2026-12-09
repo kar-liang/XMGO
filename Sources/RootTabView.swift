@@ -1,12 +1,26 @@
 import SwiftUI
 
-/// App shell: three tabs (首页 / 发现 / 书架) with a floating mini player
-/// pinned above the tab bar. Placeholder content for now; the tab bar itself
-/// is the native iOS 26 Liquid Glass bar.
+/// App shell: three tabs (首页 / 发现 / 书架) with the floating glass
+/// mini player pinned above the tab bar. Since batch 4 the mini player
+/// is real (PlayerEngine via environment); the tab pages themselves are
+/// still placeholders pending the UI wiring batch.
 struct RootTabView: View {
+    @StateObject private var accountStore: AccountStore
+    @State private var settingsStore: PlaybackSettingsStore
+    @State private var playerEngine: PlayerEngine
     @State private var selectedTab = 0
-    @StateObject private var accountStore = AccountStore()
     @State private var showLogin = false
+    @State private var showPlayer = false
+
+    init() {
+        let store = AccountStore()
+        _accountStore = StateObject(wrappedValue: store)
+        let settings = PlaybackSettingsStore()
+        _settingsStore = State(initialValue: settings)
+        _playerEngine = State(initialValue: PlayerEngine(
+            clientProvider: { try store.makeClient() },
+            settings: settings))
+    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -22,16 +36,26 @@ struct RootTabView: View {
                 LibraryPlaceholderView()
             }
         }
+        .environment(playerEngine)
+        .environment(settingsStore)
         .safeAreaInset(edge: .bottom) {
-            MiniPlayerPlaceholderView()
-                .padding(.horizontal, 12)
-                .padding(.bottom, 4)
+            if playerEngine.hasCurrentTrack {
+                MiniPlayerView { showPlayer = true }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+            }
         }
         .task {
             try? accountStore.load()
+            playerEngine.restoreLastSession()
         }
         .sheet(isPresented: $showLogin) {
             LoginView(store: accountStore)
+        }
+        .sheet(isPresented: $showPlayer) {
+            PlayerView()
+                .environment(playerEngine)
+                .environment(settingsStore)
         }
     }
 }
@@ -99,34 +123,6 @@ struct LibraryPlaceholderView: View {
             systemImage: "books.vertical.fill",
             note: "收藏 / 订阅更新 / 收听历史将在书架服务就绪后接入。"
         )
-    }
-}
-
-/// Floating glass mini player placeholder; becomes the real player bar once
-/// PlayerEngine lands.
-struct MiniPlayerPlaceholderView: View {
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "waveform")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("未在播放")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                Text("登录后从书架或首页选一集开始听")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Image(systemName: "play.fill")
-                .font(.title3)
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: Capsule())
     }
 }
 

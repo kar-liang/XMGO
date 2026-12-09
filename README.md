@@ -163,10 +163,90 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
 - [ ] 登录后签名播放：用登录态播一集付费会员声音，走通 baseInfo
       签名（AES 加密 + x-tk）+ paidMediaUrl 全集播放（验证项 2）。
 
+## 当前进度（第四批：播放器，2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号/语法自检，**未编译验证**；
+> 真编译以首次 CI 结果为准。本批未做任何真机/真实账号播放测试。
+
+已完成：
+
+1. **PlaybackSettings.swift**（349 行）：移植 playback_policy.dart 的
+   设置模型——倍速（0.5–3）、跳过片头/片尾（0–3600 秒，支持专辑级
+   覆盖与服务器推荐值，优先级 专辑覆盖 > 推荐 > 全局）、快进/快退
+   步长（默认 15 秒）、循环模式（off/single/all/shuffle，字符串值与
+   原版一致）、autoNext、disableLocalResume；UserDefaults JSON 持久
+   化（原版校验抛错改为钳制）。`AlbumSkipRecommendation` 数据结构与
+   `SkipRecommendationProviding` 协议只留接口（默认空实现，真实抓取
+   需 XmlyExperience.albumSkipRecommendation，随书架/发现服务批移
+   植）；PlaybackShuffle 逐行移植（不立即重复 + 历史回溯）；Sleep
+   Request 只保留 pause 动作（原版 exit 动作 iOS 不允许，已砍）。
+   **未移**：volume/masterVolume/masterMuted（用系统音量）、
+   listenAndDownload（下载已砍）、disableCloudResume（官方进度同步
+   后置）。
+2. **PlayerEngine.swift**（1088 行，含同文件内的 PlaybackPolicy 运行
+   时、PlaybackQueue 与 ProgressSink 定义；引擎本体约 750 行）：
+   AVPlayer 封装——play(专辑/列表上下文)/单集/队列跳转/增删（下一首
+   播放、追加、删除当前集自动接续）、播停、seek（精确容差，手动
+   seek 后本集停用自动跳过，与原版一致）、倍速实时生效（设置在他处
+   改动时 tick 内同步）、跳过片头片尾在起播/切集/设置变更时生效且
+   片头+片尾 ≥ 时长时自动停用、结束语义按原版顺序（先消费定时 →
+   单曲循环 → 随机/列表循环 → 顺序下一集 → 末集暂停并提示「已听到
+   最新一集」）、本地断点续播（每集进度存 UserDefaults，存到结尾再
+   播自动从 0 开始）、队列+光标持久化并在启动时以暂停态恢复（音频
+   懒加载）、定时关闭（倒计时/播完本集/到期等本集结束，触发即暂
+   停）、AVAudioSession 按 IosAudio.swift 策略（.playback/
+   .spokenAudio、播放时激活、暂停时 deactivate 并通知其他 App、
+   打断开始暂停并放弃会话、打断结束仅在 shouldResume 时恢复、旧
+   设备拔出即暂停）。音频地址一律经 XmlyClient.resolve()，不自拼
+   URL；客户端经闭包注入并绑定 AccountStore（登录态变化自动跟
+   随）。**ProgressSink 协议已留**（started/progress/paused/
+   finished 四事件 + NullProgressSink 空实现）：official_progress
+   官方进度同步后置，本批只保证本地续播正确。
+3. **NowPlaying.swift**：MPNowPlayingInfoCenter（标题/主播/专辑/时
+   长/进度/播放速率，封面异步加载回填）+ MPRemoteCommandCenter
+   （播停/切换、下/上一集、seek、快进快退——间隔取设置步长、倍速
+   切换 0.5–3 档位）。
+4. **PlayerView.swift + MiniPlayer 转正**：全屏播放页（封面、标题、
+   可拖进度条、快退/上一集/玻璃主按钮/下一集/快进、循环模式菜单、
+   倍速/定时/跳过片头片尾/队列四个玻璃入口及对应面板；队列面板支
+   持点选跳转与滑动删除），RootTabView 的 MiniPlayer 占位已换成真
+   实迷你条（封面/标题/播停/下一集/细进度条，点开上滑出播放页，
+   无当前集时不显示）；PlayerEngine 以 @Observable 单例经
+   environment 注入全局。
+
+**与原版播放语义的有意偏离**（引擎文件头有完整清单）：
+
+- 直接播远程直链，不经原版 media pipeline 的本地文件/回环播放
+  （预缓存/下载已砍）；不预取下一集 URL、不做 rememberFinalUri
+  的最终地址收紧（第二批客户端已砍媒体探测）。
+- 队列边界不自动拉专辑相邻页：原版 next/previous 越界时会拉目录
+  页、随机/列表循环会先补全整本专辑；本批队列以调用方传入为准，
+  跨页补全随下一批专辑页一起接。
+- 倍速面板改的是全局倍速；专辑级倍速覆盖只在数据模型里保留，
+  播放器暂不写。
+
+**待真机验证清单**（新增，播放器部分）：
+
+- [ ] 后台播放：锁屏/切到其他 App 后继续播放， UIBackgroundModes
+      audio 与 .playback 会话配合正常。
+- [ ] 锁屏控制：锁屏与耳机/AirPods 的播停、下/上一集、拖动进度、
+      快进快退间隔、倍速切换均生效；锁屏封面/标题/进度正确回填。
+- [ ] 打断恢复：来电/其他 App 抢占音频后，按 shouldResume 语义恢
+      复或保持暂停；拔耳机即暂停。
+- [ ] 跳过片头片尾准确性：起播跳片头、片尾阈值触发下一集、手动
+      拖动后本集停用自动跳过、片头+片尾 ≥ 时长时不跳。
+- [ ] 定时关闭：倒计时到期暂停、waitForEnd 等本集结束、播完本集
+      模式、手动下一集时已到期倒计时的抢占。
+- [ ] 断点续播：杀掉 App 重进，队列/光标恢复为暂停态，上次集的
+      进度从本地记录续上；播完的集重播从片头开始。
+- [ ] 倍速实时生效与锁屏倍速切换；随机模式不立即重复、上一集走
+      历史回溯。
+
 ## 下一批计划
 
-1. 播放器：PlayerEngine（AVPlayer 封装：队列/下/上一集/进度/断点
-   续播/自动下一集）+ PlaybackSettings（倍速、跳过片头片尾、定时
-   关闭）+ NowPlaying（锁屏/耳机控制）+ PlayerView/MiniPlayer 转正，
-   并完成上面的「登录后签名播放」真机验证项。
-2. 首次 CI 出包验证脚手架与前三批代码的编译。
+1. UI 主线接线：首页/发现/书架/搜索/专辑页接真实数据（移植
+   XmlyExperience 的 home/subscriptions/favorites 与 XmlyDiscovery/
+   XmlyBrowse/XmlyRanking、专辑页目录分页），并把专辑页的播放全集
+   与播放器队列跨页补全接上；同时完成第三批遗留的「登录后签名播
+   放」真机验证项。
+2. 首次 CI 出包验证脚手架与前四批代码的编译。
