@@ -785,6 +785,181 @@ final class ResolvedAudio {
     }
 }
 
+// MARK: - Home / library models (batch 5, upstream xmly_experience.dart)
+//
+// Plain value types mirroring the Dart classes in xmly_experience.dart.
+// API parsing lives in XmlyExperience.swift, like upstream (the Dart
+// classes are dumb holders; parsing happens in the service).
+
+/// Upstream `HomeChannel` (a lite-app home sub-page).
+struct HomeChannel: Equatable {
+    let pageId: Int
+    let categoryId: Int?
+    let title: String
+}
+
+/// Upstream `HomeTab`.
+struct HomeTab: Equatable {
+    let tabId: Int
+    let title: String
+}
+
+/// Upstream `HomeAlbumStats`.
+struct HomeAlbumStats: Equatable {
+    var score: Double? = nil
+    var playCount: Int? = nil
+    var subscribeCount: Int? = nil
+    var finished: Bool = false
+}
+
+/// Upstream `HomeSection`.
+struct HomeSection: Equatable {
+    var title: String
+    var albums: [Album]
+    var isRanking: Bool = false
+    var moreCategoryId: Int? = nil
+    var stats: [String: HomeAlbumStats] = [:]
+}
+
+/// Upstream `HomeContent`.
+struct HomeContent: Equatable {
+    var sections: [HomeSection]
+    var tabs: [HomeTab] = []
+}
+
+/// Upstream `SubscriptionItem`.
+struct SubscriptionItem: Equatable {
+    let album: Album
+    let latestTitle: String
+    let unreadCount: Int
+    /// Milliseconds since epoch (upstream `_time` output).
+    let updatedAt: Int
+}
+
+/// Upstream `SubscriptionPage`.
+struct SubscriptionPage: Equatable {
+    var items: [SubscriptionItem]
+    var hasMore: Bool
+}
+
+/// Upstream `FavoritePage`.
+struct FavoritePage: Equatable {
+    var items: [Track]
+    var hasMore: Bool
+}
+
+// MARK: - Discovery models (batch 5, upstream xmly_discovery.dart)
+//
+// Value types from xmly_discovery.dart; their `fromApi` factories and the
+// selection-graph helpers live in XmlyDiscovery.swift next to the parsing
+// helpers they use (upstream keeps them in the same file as the service).
+
+/// Upstream `DiscoveryPageResult<T>`.
+struct DiscoveryPageResult<Item> {
+    var items: [Item]
+    var page: Int
+    var pageSize: Int
+    var total: Int
+    var maxPage: Int { total == 0 ? 1 : (total + pageSize - 1) / pageSize }
+    var hasMore: Bool { page < maxPage }
+}
+
+/// Upstream `CategoryChannel`.
+struct CategoryChannel: Equatable {
+    let channelId: Int
+    let title: String
+    let relationMetadataValueId: Int
+    var coverUrl: URL? = nil
+}
+
+/// Upstream `CategoryGroup`.
+struct CategoryGroup: Equatable {
+    let id: Int
+    let title: String
+    var channels: [CategoryChannel]
+}
+
+/// Upstream `CategoryDimension`.
+struct CategoryDimension: Equatable {
+    let id: Int
+    let title: String
+    var values: [CategoryValue]
+}
+
+/// Upstream `CategoryValue`.
+struct CategoryValue: Equatable {
+    let id: Int
+    let title: String
+    var dimensions: [CategoryDimension]
+}
+
+/// Upstream `CategoryChannelInfo` (selection helpers in XmlyDiscovery.swift).
+struct CategoryChannelInfo: Equatable {
+    let channel: CategoryChannel
+    var dimensions: [CategoryDimension]
+}
+
+// MARK: - Browse models (batch 5, upstream xmly_browse.dart)
+
+/// Upstream `BrowseCategory`.
+struct BrowseCategory: Equatable {
+    let id: Int
+    let title: String
+}
+
+/// Upstream `BrowseAlbumPage`.
+struct BrowseAlbumPage: Equatable {
+    var section: HomeSection
+    var page: Int
+    var total: Int
+    var hasMore: Bool
+}
+
+// MARK: - History models (batch 5, upstream xmly_history.dart)
+
+/// One normalized history entry: the Swift shape of the map upstream
+/// `XmlyHistory.normalize` returns (`track_id` is "xmly:"-prefixed,
+/// `position`/`duration` are seconds, `updated_at` is epoch seconds).
+struct HistoryRecord: Equatable {
+    let trackId: String
+    let albumId: String
+    var position: Double
+    var duration: Double
+    var title: String
+    var albumTitle: String
+    var coverUrl: URL? = nil
+    var updatedAt: Double
+
+    /// Bare numeric track ID (drops the "xmly:" prefix).
+    var trackNumber: String { String(trackId.dropFirst("xmly:".count)) }
+}
+
+/// Upstream `XmlyHistory.list` result map, as a value type.
+struct HistoryListPage: Equatable {
+    var items: [HistoryRecord]
+    var page: Int
+    var pageSize: Int
+    var total: Int
+}
+
+// MARK: - Catalogue location hint (batch 5, upstream xmly_discovery.dart)
+//
+// Upstream defines `CatalogueLocationHint` in xmly_discovery.dart (the
+// batch brief attributed it to xmly_catalogue.dart, which actually holds
+// episode-number selection helpers — deferred). The factory lives in
+// XmlyHistory.swift alongside `locateTrack`, per the batch layout.
+
+/// Upstream `CatalogueLocationHint`.
+struct CatalogueLocationHint: Equatable {
+    let albumId: String
+    let trackId: String
+    let page: Int
+    let pageSize: Int
+    let sort: Int
+    let indexInList: Int
+    var absoluteOffset: Int { (page - 1) * pageSize + indexInList }
+}
+
 // MARK: - UNCERTAIN fields summary
 //
 // 1. int-vs-double distinction: Dart's jsonDecode yields `int` for integral

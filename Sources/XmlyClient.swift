@@ -45,6 +45,17 @@ import Foundation
 /// AccountStore (AccountStore.swift) as the live provider, with the
 /// anonymous provider retained for logged-out browsing. Batch 3 also added
 /// `userProfile` (upstream XmlyProfile) and its whitelist entry.
+///
+/// Batch 5 (content services: XmlyExperience / XmlyDiscovery / XmlyHistory)
+/// extended the whitelist with exactly the upstream `_endpoint` entries
+/// those services use (lite index, subscription rank, user-likes, the five
+/// library-mutation POSTs, skip-segment, the PC metadata/rank/play paths,
+/// the web category/rank paths, and the two nyx history endpoints), taught
+/// `attempt` the collector origin's `Accept: */*` + Lite UA headers, and
+/// added upstream's library-mutation response-code semantics (a missing
+/// `ret` is NOT defaulted to success for mutations, and the
+/// already-applied codes 111/-1/791 count as success). No existing method
+/// signature changed; no previously allowed endpoint was removed.
 
 // MARK: - Credentials injection
 
@@ -213,10 +224,50 @@ final class XmlyClient {
                           options: .regularExpression) != nil
     }
 
+    /// Upstream's library-mutation POST set: favourite/like/subscribe
+    /// writes whose response codes get the special handling in `attempt`.
+    static let libraryMutationPaths: Set<String> = [
+        "/favourite-business/favorite/track",
+        "/lite-mobile/like/v1/like",
+        "/lite-mobile/like/v1/dislike",
+        "/subscribe/album-subscribe/and/ask-anchor-info",
+        "/subscribe/album/subscribe/delete",
+    ]
+
+    /// GET on the mobile origin whose path is a fixed prefix + a bare
+    /// millisecond stamp (upstream writes `.../$_stamp`, no `ts-` prefix).
+    private static func isStampedGet(_ path: String, pattern: String) -> Bool {
+        path.range(of: pattern, options: .regularExpression) != nil
+    }
+
     private static func endpointAllowed(_ method: String, _ origin: String, _ path: String) -> Bool {
         if isPaidTrack(method, origin, path) { return true }
+        if origin == cachedAlbumOrigin {
+            return method == "GET" && path == "/nyx/v1/history/query/android"
+        }
+        if origin == collector {
+            return method == "POST" && path == "/nyx/v1/history/merge/android"
+        }
+        if origin == pcOrigin {
+            // Subset of upstream's PC set: the entries batch 5 uses.
+            return method == "GET" && [
+                "/simple-revision-for-pc/metadata/v2/group/all",
+                "/simple-revision-for-pc/metadata/v2/group/channels",
+                "/simple-revision-for-pc/metadata/v2/channel/info",
+                "/simple-revision-for-pc/metadata/v2/channel/albums",
+                "/simple-revision-for-pc/rank/v4/rankTabs",
+                "/simple-revision-for-pc/rank/v4/element",
+                "/simple-revision-for-pc/play/v1/show",
+            ].contains(path)
+        }
         if origin == searchOrigin {
-            return method == "GET" && path == "/revision/search"
+            return method == "GET" && [
+                "/revision/search",
+                "/revision/category/v2/allCategory",
+                "/revision/category/v2/albums",
+                "/revision/rank/v3/cluster",
+                "/revision/rank/v3/element",
+            ].contains(path)
         }
         if origin == hotWordsOrigin {
             return isAlbumSearch(method, origin, path)
@@ -224,11 +275,18 @@ final class XmlyClient {
         guard origin == mobile else { return false }
         if method == "POST" {
             return path == "/fmobile-track/fmobile/track/v2/baseInfo"
+                || libraryMutationPaths.contains(path)
         }
         guard method == "GET" else { return false }
-        if ["/mobile/v1/album/info", albumTracksPath].contains(path) { return true }
+        if ["/mobile/v1/album/info", albumTracksPath,
+            "/lite-mobile/like/v1/user-likes"].contains(path) { return true }
         if isPlaypage(method, origin, path) || isAlbumOverview(method, origin, path)
             || isUserHomePage(method, origin, path) {
+            return true
+        }
+        if isStampedGet(path, pattern: #"^/mobile-settings/v1/skipsegment/get/[0-9]+$"#)
+            || isStampedGet(path, pattern: #"^/lite-mobile/index/v1/(?:subPages|modules)/[0-9]+$"#)
+            || isStampedGet(path, pattern: #"^/fsubscribe-web/subscribe/comprehensive/rank/[0-9]+$"#) {
             return true
         }
         return path.range(of: #"^/mobile/track/[1-9][0-9]{0,18}$"#,
@@ -350,7 +408,14 @@ final class XmlyClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        // Upstream: the collector origin takes `Accept: */*` and the Lite
+        // UA; the album-overview endpoint takes the Lite UA as well.
+        if origin == Self.collector {
+            request.setValue("*/*", forHTTPHeaderField: "Accept")
+            request.setValue("ting_3.4.10.3(Android,30)", forHTTPHeaderField: "User-Agent")
+        } else {
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+        }
         if Self.isAlbumOverview(method, origin, path) {
             request.setValue("ting_3.4.10.3(Android,30)", forHTTPHeaderField: "User-Agent")
         }
@@ -421,12 +486,25 @@ final class XmlyClient {
         }
         let structuredAlbumSearch = Self.isAlbumSearch(method, origin, path)
             && payload["response"]?.objectValue != nil
+        // Upstream: library mutations must return an explicit result code —
+        // a missing ret/status is NOT defaulted to 0 for them — and two
+        // "already in the requested state" replies count as success:
+        // favourite/track ret 111 (already favourited) / -1 (already not),
+        // and album-subscribe ret 791 (already subscribed).
+        let libraryMutation = method == "POST" && origin == Self.mobile
+            && Self.libraryMutationPaths.contains(path)
         let codeValue = payload["ret"] ?? payload["status"]
-            ?? (structuredAlbumSearch ? .number(200) : .number(0))
-        let code = xmlyText(codeValue)
+            ?? (structuredAlbumSearch ? .number(200)
+                : libraryMutation ? nil : .number(0))
+        let code = codeValue.map { xmlyText($0) } ?? "null"
+        let alreadyApplied = libraryMutation && (
+            (path == "/favourite-business/favorite/track"
+             && ((code == "111" && data?["favorite"] == .string("true"))
+                 || (code == "-1" && data?["favorite"] == .string("false"))))
+            || (path == "/subscribe/album-subscribe/and/ask-anchor-info" && code == "791"))
         let successCode = (origin == Self.searchOrigin || origin == Self.pcOrigin
                            || Self.isAlbumSearch(method, origin, path)) ? "200" : "0"
-        if code != successCode {
+        if code != successCode && !alreadyApplied {
             if code == "429" { try rateLimit(origin: origin, delay: 30) }
             if code == "401" {
                 if authenticated { expire() }
