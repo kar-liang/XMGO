@@ -10,10 +10,24 @@ import SwiftUI
 /// background washed from the cover's average colour, a large cover
 /// that breathes with play/pause, a thin progress bar with remaining
 /// time and a quality badge, large white transport glyphs, a system
-/// volume row, and a bottom icon row (manuscript / comments / AirPlay /
-/// queue). Page 2 swaps the cover for the track's manuscript
-/// (XmlyManuscript). The mini player is unchanged since batch 4.
-/// Design is re-implemented here; no third-party player code is used.
+/// volume row, and a bottom icon row. The mini player is unchanged
+/// since batch 4. Design is re-implemented here; no third-party
+/// player code is used.
+///
+/// Batch 11 (user-confirmed detail pass):
+/// - Presented full-screen (RootTabView uses fullScreenCover), the
+///   ambient wash reaches every edge; there is no close button —
+///   a pull-down drag on the cover / header dismisses.
+/// - The manuscript page is gone (feature dropped), as are the
+///   15-second skip buttons, the loop-mode picker and the like button.
+///   Transport is exactly previous / play-pause / next.
+/// - Bottom row is comments / AirPlay / queue as bare white glyphs.
+/// - The quality badge is a real switcher (panel lists the tiers the
+///   track actually offers); the sleep timer no longer shows a
+///   countdown capsule in the badge slot.
+/// - The queue is no longer a sheet: it morphs in place — the cover
+///   shrinks (matchedGeometryEffect) into a compact header and the
+///   queue list fades in below it, transport staying put.
 
 func formatPlaybackTime(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
@@ -25,6 +39,24 @@ func formatPlaybackTime(_ seconds: TimeInterval) -> String {
         return String(format: "%d:%02d:%02d", hours, minutes, secs)
     }
     return String(format: "%d:%02d", minutes, secs)
+}
+
+/// Display name for a raw quality tier ("m4a_128" → 高品质）, shared by
+/// the player's badge and the quality panel (batch 11).
+func xmlyQualityLabel(_ quality: String) -> String {
+    if quality.contains("_128") { return "高品质" }
+    if quality.contains("_64") { return "标准品质" }
+    if quality.contains("_32") || quality.contains("_24") { return "流畅品质" }
+    return quality.uppercased()
+}
+
+/// Badge label plus the tier's bitrate ("m4a_128" → 高品质 · 128k),
+/// used in the quality panel where several tiers can share a label.
+func xmlyQualityDetail(_ quality: String) -> String {
+    let label = xmlyQualityLabel(quality)
+    guard let suffix = quality.split(separator: "_").last,
+          Int(suffix) != nil else { return label }
+    return "\(label) · \(suffix)k"
 }
 
 // MARK: - Mini player
@@ -237,33 +269,22 @@ private struct AirPlayRoutePicker: UIViewRepresentable {
 
 struct PlayerView: View {
     @Environment(PlayerEngine.self) private var engine
-    @Environment(PlaybackSettingsStore.self) private var settingsStore
-    @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
 
     @State private var panel: Panel?
-    @State private var page: Page = .cover
     @State private var showComments = false
+    /// Batch 11: queue shown by morphing this page in place (no sheet).
+    @State private var showQueue = false
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var extractor = CoverColorExtractor()
-    // Batch 5b engagement state (like for the current track; the
-    // favourite UI was removed in batch 8 per user request).
-    @State private var isLiked = false
-    @State private var likeCount: Int?
-    // Batch 7 manuscript state for the current track.
-    @State private var manuscript: ManuscriptDocument?
-    @State private var manuscriptLoaded = false
-    @State private var manuscriptLoading = false
-    @State private var manuscriptError: String?
+    /// Pull-down-to-dismiss drag offset (batch 11 full-screen page).
+    @State private var pullOffset: CGFloat = 0
+    @Namespace private var coverNamespace
 
     private enum Panel: String, Identifiable {
-        case speed, sleep, queue, skip
+        case speed, sleep, quality, skip
         var id: String { rawValue }
-    }
-
-    private enum Page {
-        case cover, manuscript
     }
 
     var body: some View {
@@ -273,34 +294,16 @@ struct PlayerView: View {
                     color: extractor.color,
                     seed: engine.currentTrack?.id ?? "none")
                 if let track = engine.currentTrack {
-                    if page == .cover {
-                        coverPage(track: track)
-                            .transition(.opacity)
-                    } else {
-                        manuscriptPage(track: track)
-                            .transition(.opacity)
-                    }
+                    playerPage(track: track)
                 } else {
                     emptyState
                 }
             }
-            .animation(.easeInOut(duration: 0.35), value: page)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .foregroundStyle(.white)
-                    }
-                }
-            }
-            .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(item: $panel) { panel in
                 switch panel {
                 case .speed: SpeedPanel()
                 case .sleep: SleepPanel()
-                case .queue: QueuePanel()
+                case .quality: QualityPanel()
                 case .skip: SkipPanel()
                 }
             }
@@ -316,26 +319,55 @@ struct PlayerView: View {
                 scrubbing = false
                 extractor.update(track: engine.currentTrack)
             }
-            .task(id: engine.currentTrack?.id) {
-                await loadEngagement()
-            }
-            .task(id: engine.currentTrack?.id) {
-                await loadManuscript()
-            }
         }
     }
 
-    // MARK: Page 1 — cover
+    /// Pull-down-to-dismiss (batch 11): the page is a fullScreenCover,
+    /// which has no interactive dismissal of its own, so a mostly
+    /// vertical downward drag on the cover / queue header pulls the
+    /// whole content down; past the threshold it dismisses, otherwise
+    /// it springs back. The gesture is only attached to the header
+    /// regions, never to the progress bar or the queue list, so
+    /// scrubbing and scrolling are untouched.
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard !scrubbing else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                if dy > 0, dy > abs(dx) * 1.4 {
+                    pullOffset = dy
+                }
+            }
+            .onEnded { _ in
+                if pullOffset > 110 {
+                    dismiss()
+                } else {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                        pullOffset = 0
+                    }
+                }
+            }
+    }
 
-    private func coverPage(track: Track) -> some View {
+    // MARK: Main page (cover state ⇄ queue state, batch 11 morph)
+
+    private func playerPage(track: Track) -> some View {
         GeometryReader { geometry in
             let side = min(geometry.size.width - 56, 330)
             VStack(spacing: 0) {
                 dragHandle
-                Spacer(minLength: 12)
-                bigCover(track: track, side: side)
-                Spacer(minLength: 22)
-                titleRow(track: track)
+                if showQueue {
+                    queueHeader(track: track)
+                    queueList
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                } else {
+                    Spacer(minLength: 12)
+                    bigCover(track: track, side: side)
+                    Spacer(minLength: 22)
+                    titleRow(track: track)
+                        .transition(.opacity)
+                }
                 progressSection
                     .padding(.top, 20)
                 transportSection
@@ -349,6 +381,9 @@ struct PlayerView: View {
             .padding(.horizontal, 28)
             .padding(.bottom, 12)
             .frame(width: geometry.size.width, height: geometry.size.height)
+            .offset(y: pullOffset)
+            .animation(.spring(response: 0.45, dampingFraction: 0.85),
+                       value: showQueue)
         }
     }
 
@@ -356,11 +391,16 @@ struct PlayerView: View {
         Capsule()
             .fill(Color.white.opacity(0.35))
             .frame(width: 38, height: 5)
-            .padding(.top, 8)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .gesture(dismissDrag)
     }
 
-    private func bigCover(track: Track, side: CGFloat) -> some View {
+    /// The cover artwork shared by both morph states; the
+    /// matchedGeometryEffect is what glides it between the large
+    /// centred frame and the compact queue-header frame.
+    private func coverArtwork(track: Track, side: CGFloat) -> some View {
         AsyncImage(url: track.coverUrl) { phase in
             switch phase {
             case .success(let image):
@@ -375,214 +415,160 @@ struct PlayerView: View {
             }
         }
         .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .shadow(color: .black.opacity(0.45), radius: 28, x: 0, y: 14)
-        // Apple Music behaviour: full size while playing, shrunk when
-        // paused, spring between the two.
-        .scaleEffect(engine.isPlaying ? 1 : 0.86)
-        .animation(.spring(response: 0.55, dampingFraction: 0.8),
-                   value: engine.isPlaying)
+        .clipShape(RoundedRectangle(cornerRadius: side * 0.14, style: .continuous))
+        .matchedGeometryEffect(id: "playerCover", in: coverNamespace)
+    }
+
+    private func bigCover(track: Track, side: CGFloat) -> some View {
+        coverArtwork(track: track, side: side)
+            .shadow(color: .black.opacity(0.45), radius: 28, x: 0, y: 14)
+            // Apple Music behaviour: full size while playing, shrunk
+            // when paused, spring between the two.
+            .scaleEffect(engine.isPlaying ? 1 : 0.86)
+            .animation(.spring(response: 0.55, dampingFraction: 0.8),
+                       value: engine.isPlaying)
+            .gesture(dismissDrag)
+    }
+
+    private func titleBlock(track: Track, compact: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(track.title)
+                .font(compact ? .headline : .title3.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(compact ? 1 : 2)
+            Text(subtitle(for: track))
+                .font(compact ? .caption : .subheadline)
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(1)
+        }
+    }
+
+    /// The glass "···" menu (kept as a glass disc per the batch-11
+    /// spec). After the batch-11 cuts it holds exactly three entries:
+    /// speed / sleep timer / skip intro-outro.
+    private var overflowMenu: some View {
+        Menu {
+            Button {
+                panel = .speed
+            } label: {
+                Label("倍速 \(speedLabel)",
+                      systemImage: "gauge.with.dots.needle.33percent")
+            }
+            Button {
+                panel = .sleep
+            } label: {
+                Label(sleepMenuTitle, systemImage: "timer")
+            }
+            Button {
+                panel = .skip
+            } label: {
+                Label("跳过片头片尾", systemImage: "forward.frame.fill")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .glassEffect(.regular.interactive(), in: Circle())
+        }
     }
 
     private func titleRow(track: Track) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(track.title)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                Text(subtitle(for: track))
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.62))
-                    .lineLimit(1)
-            }
+            titleBlock(track: track)
             Spacer(minLength: 8)
-            Menu {
-                if services.isLoggedIn {
-                    Button {
-                        Task { await toggleLiked(track) }
-                    } label: {
-                        Label(likeMenuTitle,
-                              systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                    }
-                }
-                Button {
-                    panel = .speed
-                } label: {
-                    Label("倍速 \(speedLabel)",
-                          systemImage: "gauge.with.dots.needle.33percent")
-                }
-                Button {
-                    panel = .sleep
-                } label: {
-                    Label(sleepMenuTitle, systemImage: "timer")
-                }
-                Button {
-                    panel = .skip
-                } label: {
-                    Label("跳过片头片尾", systemImage: "forward.frame.fill")
-                }
-                Picker("循环模式", selection: loopModeBinding) {
-                    ForEach(LoopMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .glassEffect(.regular.interactive(), in: Circle())
-            }
+            overflowMenu
         }
-    }
-
-    private var likeMenuTitle: String {
-        likeCount.map { "\(formatXmlyCount($0)) 点赞" } ?? "点赞"
     }
 
     private var sleepMenuTitle: String {
         engine.sleepRequest == nil ? "定时关闭" : "定时关闭（进行中）"
     }
 
-    // MARK: Page 2 — manuscript
+    // MARK: Queue state (batch 11: in-place morph, no sheet)
 
-    private func manuscriptPage(track: Track) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            dragHandle
-            HStack(spacing: 12) {
-                CoverImage(url: track.coverUrl, size: 56)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(track.title)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(subtitle(for: track))
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 16)
-            manuscriptBody
-                .padding(.top, 18)
-            progressSection
-                .padding(.top, 14)
-            transportSection
-                .padding(.top, 12)
-            bottomBar
-                .padding(.top, 14)
+    private func queueHeader(track: Track) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            coverArtwork(track: track, side: 60)
+            titleBlock(track: track, compact: true)
+            Spacer(minLength: 8)
+            overflowMenu
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, 12)
+        .padding(.top, 10)
+        .contentShape(Rectangle())
+        .gesture(dismissDrag)
     }
 
-    @ViewBuilder
-    private var manuscriptBody: some View {
-        if let manuscript {
+    private var queueList: some View {
+        ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    ForEach(Array(manuscript.blocks.enumerated()),
-                            id: \.offset) { _, block in
-                        switch block {
-                        case .paragraph(let text):
-                            Text(text)
-                                .font(.system(size: 17))
-                                .lineSpacing(9)
-                                .foregroundStyle(.white.opacity(0.94))
-                        case .image(let url):
-                            manuscriptImage(url: url)
-                        }
+                LazyVStack(spacing: 0) {
+                    HStack {
+                        Text("播放队列（\(engine.queue.tracks.count)）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                        Spacer()
+                    }
+                    .padding(.top, 16)
+                    .padding(.bottom, 4)
+                    ForEach(Array(engine.queue.tracks.enumerated()),
+                            id: \.element.id) { index, track in
+                        queueRow(index: index, track: track)
+                            .id(index)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-        } else if let manuscriptError {
-            manuscriptMessage(
-                systemImage: "exclamationmark.triangle",
-                text: manuscriptError, retry: true)
-        } else if manuscriptLoaded {
-            manuscriptMessage(
-                systemImage: "doc.text", text: "本集暂无文稿", retry: false)
-        } else {
-            VStack(spacing: 12) {
-                Spacer()
-                ProgressView()
-                    .tint(.white)
-                Text("正在加载文稿…")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.6))
-                Spacer()
+            .scrollIndicators(.hidden)
+            .onAppear {
+                proxy.scrollTo(engine.queue.cursor, anchor: .center)
             }
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func manuscriptMessage(systemImage: String, text: String,
-                                   retry: Bool) -> some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: systemImage)
-                .font(.system(size: 30))
-                .foregroundStyle(.white.opacity(0.55))
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.75))
-                .multilineTextAlignment(.center)
-            if retry {
-                Button("重试") {
-                    Task { await loadManuscript() }
+            .onChange(of: engine.queue.cursor) { _, cursor in
+                guard showQueue else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    proxy.scrollTo(cursor, anchor: .center)
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .glassEffect(.regular.interactive(), in: Capsule())
             }
-            Spacer()
         }
-        .frame(maxWidth: .infinity)
     }
 
-    private func manuscriptImage(url: URL) -> some View {
-        AsyncImage(url: url) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFit()
-            case .failure:
-                EmptyView()
-            default:
-                HStack {
-                    Spacer()
-                    ProgressView().tint(.white)
-                    Spacer()
+    /// One queue row: cover + title + anchor, waveform on the current
+    /// track, duration on the rest. Tap jumps playback (the queue
+    /// stays open). Batch-11 correction: no swipe actions and no drag
+    /// handles — the engine's removal API simply is not surfaced here.
+    private func queueRow(index: Int, track: Track) -> some View {
+        let isCurrent = index == engine.queue.cursor
+        return Button {
+            engine.playQueueItem(index)
+        } label: {
+            HStack(spacing: 12) {
+                CoverImage(url: track.coverUrl, size: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.title)
+                        .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+                        .foregroundStyle(isCurrent ? Color.accentColor : .white)
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
                 }
-                .padding(.vertical, 12)
+                Spacer(minLength: 8)
+                if isCurrent {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(Color.accentColor)
+                        .symbolEffect(.variableColor.iterative,
+                                      options: .repeating,
+                                      isActive: engine.isPlaying)
+                } else {
+                    Text(formatPlaybackTime(track.duration))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
+                }
             }
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func loadManuscript() async {
-        guard let track = engine.currentTrack else {
-            manuscript = nil
-            manuscriptLoaded = true
-            return
-        }
-        manuscriptLoading = true
-        manuscriptError = nil
-        do {
-            let service = try services.manuscript()
-            let document = try await service.manuscript(trackId: track.number)
-            guard engine.currentTrack?.id == track.id else { return }
-            manuscript = document
-            manuscriptLoaded = true
-        } catch {
-            guard engine.currentTrack?.id == track.id else { return }
-            manuscriptError = (error as? XmlyException)?.message ?? "文稿加载失败"
-        }
-        manuscriptLoading = false
+        .buttonStyle(.plain)
     }
 
     // MARK: Shared sections
@@ -660,40 +646,34 @@ struct PlayerView: View {
         }
     }
 
+    /// The centre slot under the progress bar holds only the quality
+    /// badge (batch 11: the sleep-timer countdown capsule that used to
+    /// alternate here was removed by user decision — timer state lives
+    /// in the "···" menu). The badge is a real switcher now: tapping it
+    /// opens the quality panel. It appears once the current track's
+    /// stream has been resolved.
     @ViewBuilder
     private var centerBadge: some View {
-        if engine.sleepRequest != nil, let remaining = engine.sleepRemaining {
-            Label("定时 \(formatPlaybackTime(remaining))", systemImage: "timer")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.88))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .glassEffect(.regular, in: Capsule())
-        } else if let quality = engine.currentQuality {
-            Text(qualityLabel(quality))
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.88))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .glassEffect(.regular, in: Capsule())
+        if let quality = engine.currentQuality {
+            Button {
+                panel = .quality
+            } label: {
+                Text(xmlyQualityLabel(quality))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .glassEffect(.regular, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("音质：\(xmlyQualityLabel(quality))，点击切换")
         }
     }
 
-    private func qualityLabel(_ quality: String) -> String {
-        if quality.contains("_128") { return "高品质" }
-        if quality.contains("_64") { return "标准品质" }
-        if quality.contains("_32") || quality.contains("_24") { return "流畅品质" }
-        return quality.uppercased()
-    }
-
+    /// Batch 11: exactly three transport keys, MeloX layout — the
+    /// 15-second skip buttons at both ends are gone with the feature.
     private var transportSection: some View {
         HStack(spacing: 0) {
-            Button {
-                engine.skipBackward()
-            } label: {
-                Image(systemName: skipSymbol(backward: true))
-                    .font(.system(size: 27))
-            }
             Spacer()
             Button {
                 engine.previous()
@@ -723,25 +703,10 @@ struct PlayerView: View {
                     .font(.system(size: 36))
             }
             Spacer()
-            Button {
-                engine.skipForward()
-            } label: {
-                Image(systemName: skipSymbol(backward: false))
-                    .font(.system(size: 27))
-            }
         }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
         .padding(.horizontal, 6)
-    }
-
-    private func skipSymbol(backward: Bool) -> String {
-        let seconds = backward
-            ? settingsStore.global.seekBackwardSeconds
-            : settingsStore.global.seekForwardSeconds
-        let named = [5, 10, 15, 30, 45, 60, 75, 90]
-        let direction = backward ? "gobackward" : "goforward"
-        return named.contains(seconds) ? "\(direction).\(seconds)" : direction
     }
 
     private var volumeRow: some View {
@@ -777,75 +742,58 @@ struct PlayerView: View {
         }
     }
 
+    /// Batch 11 bottom row: exactly three bare white glyphs in MeloX
+    /// order — comments (left) / AirPlay (centre) / queue (right) —
+    /// same size and weight, no glass discs. The single exception is
+    /// the queue button's active state (queue morph open), which uses
+    /// the MeloX filled white disc.
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            bottomButton(
-                systemImage: "text.alignleft", label: "文稿",
-                active: page == .manuscript) {
-                    page = page == .manuscript ? .cover : .manuscript
-                }
-            Spacer()
-            bottomButton(
-                systemImage: "text.bubble", label: "评论", active: false) {
-                    showComments = true
-                }
+            bareIconButton(systemImage: "text.bubble", label: "评论") {
+                showComments = true
+            }
             Spacer()
             AirPlayRoutePicker()
                 .frame(width: 44, height: 44)
             Spacer()
-            bottomButton(
-                systemImage: "list.bullet", label: "队列", active: false) {
-                    panel = .queue
-                }
+            queueButton
         }
         .padding(.horizontal, 10)
     }
 
-    @ViewBuilder
-    private func bottomButton(systemImage: String, label: String,
-                              active: Bool,
-                              action: @escaping () -> Void) -> some View {
+    private func bareIconButton(systemImage: String, label: String,
+                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            if active {
-                // MeloX / Apple Music: the active page icon sits in a
-                // filled white disc.
-                Image(systemName: systemImage)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(.black)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Color.white))
-            } else {
-                Image(systemName: systemImage)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .glassEffect(.regular.interactive(), in: Circle())
-            }
+            Image(systemName: systemImage)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
-    // MARK: Engagement (batch 5b: like; favourite UI removed in batch 8)
-
-    private func loadEngagement() async {
-        guard services.isLoggedIn, let track = engine.currentTrack,
-              let experience = try? services.experience() else { return }
-        if let counts = try? await experience.trackCounts(trackId: track.number) {
-            likeCount = counts.likes
+    private var queueButton: some View {
+        Button {
+            showQueue.toggle()
+        } label: {
+            if showQueue {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.black)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(Color.white))
+            } else {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
         }
-    }
-
-    private func toggleLiked(_ track: Track) async {
-        guard let experience = try? services.experience() else { return }
-        let target = !isLiked
-        isLiked = target
-        do {
-            try await experience.setLiked(track: track, liked: target)
-            likeCount = max(0, (likeCount ?? 0) + (target ? 1 : -1))
-        } catch {
-            isLiked = !target
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("队列")
     }
 
     private func subtitle(for track: Track) -> String {
@@ -857,14 +805,6 @@ struct PlayerView: View {
         return speed == speed.rounded()
             ? "\(Int(speed))×"
             : String(format: "%g×", speed)
-    }
-
-    private var loopModeBinding: Binding<LoopMode> {
-        Binding(
-            get: { settingsStore.global.loopMode },
-            set: { mode in
-                settingsStore.updateGlobal { $0.loopMode = mode }
-            })
     }
 }
 
@@ -995,59 +935,65 @@ private struct SleepPanel: View {
     }
 }
 
-// MARK: - Queue panel (upstream player_queue_panel subset)
+// MARK: - Quality panel (batch 11)
 
-private struct QueuePanel: View {
+/// The tier list behind the quality badge. Rows come from
+/// `PlayerEngine.availableQualities` — the tiers the current track's
+/// play-info actually offers — plus an automatic choice. Picking a row
+/// persists the preference and re-resolves the current track at the
+/// current position (see PlayerEngine.setPreferredQuality).
+private struct QualityPanel: View {
     @Environment(PlayerEngine.self) private var engine
+    @Environment(PlaybackSettingsStore.self) private var settingsStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(Array(engine.queue.tracks.enumerated()), id: \.element.id) {
-                    index, track in
-                    Button {
-                        engine.playQueueItem(index)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 10) {
-                            if index == engine.queue.cursor {
-                                Image(systemName: "waveform")
-                                    .foregroundStyle(Color.accentColor)
-                            } else {
-                                Text("\(index + 1)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 22)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title)
-                                    .font(.subheadline)
-                                    .lineLimit(1)
-                                    .foregroundStyle(.primary)
-                                Text(track.artist)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            Text(formatPlaybackTime(track.duration))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
+            Form {
+                Section {
+                    qualityRow(title: "自动（最佳可用）", quality: nil)
+                    ForEach(engine.availableQualities, id: \.self) { quality in
+                        qualityRow(title: xmlyQualityDetail(quality),
+                                   quality: quality)
                     }
-                    .swipeActions(edge: .trailing) {
-                        Button("删除", role: .destructive) {
-                            engine.removeFromQueue(at: index)
-                        }
+                } header: {
+                    Text("本集可用音质")
+                } footer: {
+                    Text("偏好会保存并用于之后每一集；某集没有所选档位时，自动用它能提供的最佳档，徽标显示实际档位。")
+                }
+                if let actual = engine.currentQuality {
+                    Section {
+                        LabeledContent("当前实际音质",
+                                       value: xmlyQualityDetail(actual))
                     }
                 }
             }
-            .navigationTitle("播放队列（\(engine.queue.tracks.count)）")
+            .navigationTitle("音质")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task {
+                engine.refreshAvailableQualities()
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func qualityRow(title: String, quality: String?) -> some View {
+        Button {
+            engine.setPreferredQuality(quality)
+            dismiss()
+        } label: {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if settingsStore.global.preferredQuality == quality {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.accentColor)
                 }
             }
         }

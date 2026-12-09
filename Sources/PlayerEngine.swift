@@ -18,12 +18,13 @@ import Observation
 ///   any manual seek, and suppressed when intro+outro >= duration.
 /// - Local resume: a stored position at/past the (outro-adjusted) end
 ///   restarts the track at 0; resume < intro starts at the intro.
-/// - End-of-track order: sleep-timer consumption first, then loop single,
-///   then shuffle/list-loop advance (autoNext), then sequential advance
-///   (autoNext), else pause at the end ("已听到最新一集" at queue end).
-/// - Shuffle via PlaybackShuffle (no immediate repeats, history-aware
-///   previous/next); list-loop wraps; manual next honours an elapsed
-///   countdown sleep before advancing (upstream next() behaviour).
+/// - End-of-track order: sleep-timer consumption first, then sequential
+///   advance, else pause at the end ("已听到最新一集" at queue end).
+///   Batch 11 removed every loop mode (single / list / shuffle) by user
+///   decision — this is an audiobook player: fixed sequential playback,
+///   auto-advance always on, stop at the queue end. Manual next still
+///   honours an elapsed countdown sleep before advancing (upstream
+///   next() behaviour).
 /// - Audio session per IosAudio.swift: .playback/.spokenAudio, activated
 ///   when playback actually starts, deactivated on pause with
 ///   .notifyOthersOnDeactivation; interruption-began pauses and drops
@@ -267,6 +268,10 @@ final class PlayerEngine {
     /// for the player's quality badge. Nil until the current track's
     /// audio has been resolved; reset on every new load.
     private(set) var currentQuality: String?
+    /// Batch 11: quality tiers the current track's play-info actually
+    /// offers (raw names, best first). Fetched lazily when the quality
+    /// panel opens — resolve itself only ever returns the chosen tier.
+    private(set) var availableQualities: [String] = []
 
     var currentTrack: Track? { queue.current }
     var hasCurrentTrack: Bool { currentTrack != nil }
@@ -293,7 +298,6 @@ final class PlayerEngine {
     // Playback internals.
     @ObservationIgnored private let player = AVPlayer()
     @ObservationIgnored private let policy: PlaybackPolicy
-    @ObservationIgnored private let shuffle = PlaybackShuffle()
     @ObservationIgnored private let nowPlaying = NowPlayingController()
     @ObservationIgnored private var epoch = 0
     @ObservationIgnored private var wantsPlayback = false
@@ -385,10 +389,6 @@ final class PlayerEngine {
         nowPlaying.onNextTrack = { [weak self] in self?.next() }
         nowPlaying.onPreviousTrack = { [weak self] in self?.previous() }
         nowPlaying.onSeek = { [weak self] position in self?.seek(to: position) }
-        nowPlaying.onSkip = { [weak self] delta in
-            guard let self else { return }
-            self.seek(to: self.position + delta)
-        }
         nowPlaying.onRateChange = { [weak self] rate in self?.setSpeed(rate) }
         nowPlaying.configure()
     }
@@ -407,7 +407,6 @@ final class PlayerEngine {
             cursor: clampedIndex,
             sourceAlbumId: sourceAlbumId,
             source: source ?? (sourceAlbumId.isEmpty ? "custom" : "album"))
-        shuffle.reset()
         persistSession()
         loadCurrent(autoplay: true, startPosition: nil, manualReplay: false)
     }
@@ -544,35 +543,26 @@ final class PlayerEngine {
             fireSleep()
             return
         }
-        switch currentSettings.loopMode {
-        case .shuffle, .all:
-            advanceOrder()
-        default:
-            if !advanceSequential() {
-                if queueExtender != nil {
-                    extendQueueAtBoundary(fromFinish: false)
-                    return
-                }
-                wantsPlayback = false
-                player.pause()
-                state = .paused
-                statusMessage = "已听到最新一集"
-                updateNowPlaying()
+        // Batch 11: fixed sequential advance (no loop modes remain).
+        if !advanceSequential() {
+            if queueExtender != nil {
+                extendQueueAtBoundary(fromFinish: false)
+                return
             }
+            wantsPlayback = false
+            player.pause()
+            state = .paused
+            statusMessage = "已听到最新一集"
+            updateNowPlaying()
         }
     }
 
     func previous() {
         guard currentTrack != nil else { return }
-        switch currentSettings.loopMode {
-        case .shuffle, .all:
-            advanceOrder(previous: true)
-        default:
-            if queue.cursor > 0 {
-                selectIndex(queue.cursor - 1)
-            } else {
-                replay()
-            }
+        if queue.cursor > 0 {
+            selectIndex(queue.cursor - 1)
+        } else {
+            replay()
         }
     }
 
@@ -607,13 +597,9 @@ final class PlayerEngine {
         updateNowPlaying()
     }
 
-    func skipForward() {
-        seek(to: position + Double(currentSettings.seekForwardSeconds))
-    }
-
-    func skipBackward() {
-        seek(to: position - Double(currentSettings.seekBackwardSeconds))
-    }
+    // Batch 11: the 15-second skipForward / skipBackward transport
+    // actions were removed with the feature itself (user decision);
+    // seek(to:) remains for the progress bar and remote commands.
 
     // MARK: Speed
 
@@ -624,6 +610,34 @@ final class PlayerEngine {
             player.rate = Float(effectiveSpeed)
         }
         updateNowPlaying()
+    }
+
+    // MARK: Quality (batch 11)
+
+    /// Fetches the tiers the current track actually offers (for the
+    /// quality panel). Silent on failure: the panel then only offers
+    /// the automatic choice plus the tier already playing.
+    func refreshAvailableQualities() {
+        guard let track = currentTrack else { return }
+        let number = track.number
+        Task { [weak self] in
+            guard let self, let client = try? self.resolveClient(),
+                  let qualities = try? await client.availableQualities(trackId: number),
+                  self.currentTrack?.number == number else { return }
+            self.availableQualities = qualities
+        }
+    }
+
+    /// Persists a new quality preference (nil = automatic) and, when a
+    /// track is loaded, re-resolves it at the current position so the
+    /// switch is audible immediately. manualReplay keeps the policy
+    /// from re-applying the intro skip or the resume-at-end restart:
+    /// playback resumes at exactly the captured position.
+    func setPreferredQuality(_ quality: String?) {
+        settings.updateGlobal { $0.preferredQuality = quality }
+        guard currentTrack != nil, !needsLoad else { return }
+        loadCurrent(autoplay: wantsPlayback, startPosition: position,
+                    manualReplay: true)
     }
 
     // MARK: Sleep timer
@@ -718,6 +732,7 @@ final class PlayerEngine {
         statusMessage = nil
         position = 0
         currentQuality = nil
+        availableQualities = []
         duration = track.duration
         refreshEffectiveSpeed()
         fetchSkipRecommendationIfNeeded(for: track)
@@ -729,9 +744,13 @@ final class PlayerEngine {
             fail(error)
             return
         }
+        // Batch 11: the persisted quality preference rides along on
+        // every resolve (nil = automatic best tier).
+        let preferredQuality = settings.global.preferredQuality
         Task { [weak self] in
             do {
-                let audio = try await client.resolve(trackId: track.number)
+                let audio = try await client.resolve(
+                    trackId: track.number, quality: preferredQuality)
                 guard let self, self.epoch == myEpoch,
                       self.currentTrack?.id == track.id else { return }
                 self.apply(audio: audio, startPosition: startPosition,
@@ -845,19 +864,13 @@ final class PlayerEngine {
             fireSleep()
             return
         }
-        let settings = policy.settings
-        if settings.loopMode == .single {
-            loadCurrent(autoplay: true, startPosition: 0, manualReplay: false)
+        // Batch 11: fixed sequential behaviour — always advance to the
+        // next episode (pulling the next catalogue page at the loaded
+        // boundary), and stop at the very end of the queue.
+        if advanceSequential() {
             return
         }
-        if settings.autoNext, settings.loopMode == .shuffle || settings.loopMode == .all {
-            advanceOrder(automatic: true)
-            return
-        }
-        if settings.autoNext, advanceSequential() {
-            return
-        }
-        if settings.autoNext, queueExtender != nil {
+        if queueExtender != nil {
             extendQueueAtBoundary(fromFinish: true)
             return
         }
@@ -925,27 +938,6 @@ final class PlayerEngine {
         guard queue.cursor + 1 < queue.tracks.count else { return false }
         selectIndex(queue.cursor + 1)
         return true
-    }
-
-    private func advanceOrder(previous: Bool = false, automatic: Bool = false) {
-        guard let track = currentTrack, !queue.tracks.isEmpty else { return }
-        switch currentSettings.loopMode {
-        case .shuffle:
-            guard let picked = shuffle.pick(
-                    items: queue.tracks.map(\.id), current: track.id,
-                    previous: previous),
-                  let index = queue.tracks.firstIndex(where: { $0.id == picked })
-            else { return }
-            selectIndex(index)
-        case .all:
-            let count = queue.tracks.count
-            let index = previous
-                ? (queue.cursor - 1 + count) % count
-                : (queue.cursor + 1) % count
-            selectIndex(index)
-        default:
-            if !automatic { _ = advanceSequential() }
-        }
     }
 
     private func selectIndex(_ index: Int) {
@@ -1134,11 +1126,9 @@ final class PlayerEngine {
     }
 
     private func updateNowPlaying() {
-        let mode = currentSettings.loopMode
         let canNext = queue.tracks.count > 1
             || queue.cursor + 1 < queue.tracks.count
         let canPrevious = queue.cursor > 0 || queue.tracks.count > 1
-            || mode == .shuffle || mode == .all
         nowPlaying.update(
             track: currentTrack,
             isPlaying: isPlaying,
@@ -1146,9 +1136,7 @@ final class PlayerEngine {
             position: position,
             duration: duration,
             canNext: canNext,
-            canPrevious: canPrevious,
-            skipForwardSeconds: currentSettings.seekForwardSeconds,
-            skipBackwardSeconds: currentSettings.seekBackwardSeconds)
+            canPrevious: canPrevious)
     }
 
     // MARK: Local progress persistence
