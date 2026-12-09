@@ -1,0 +1,1088 @@
+import AVFoundation
+import Foundation
+import Observation
+
+/// Playback engine ported from upstream `lib/services/player_service.dart`
+/// (4308 lines) + the runtime half of `lib/services/playback_policy.dart`,
+/// with the audio-session behaviour of `ios/Runner/IosAudio.swift`
+/// (juzinailao/XMGO @ 3a28338, AGPL-3.0-or-later). Target was ~700 lines:
+/// most of the Dart file is Flutter/audio_service bridge state machinery
+/// that a native AVPlayer does not need.
+///
+/// What is ported (semantics, not the bridge):
+/// - Queue playback over an in-memory PlaybackQueue (defined below; the
+///   checklist assigns it to this file — batch 2's Models.swift did not
+///   port upstream's PlaybackQueue class).
+/// - Skip intro/outro via PlaybackPolicy: applied on track start and when
+///   settings change mid-track, disabled for the rest of a track after
+///   any manual seek, and suppressed when intro+outro >= duration.
+/// - Local resume: a stored position at/past the (outro-adjusted) end
+///   restarts the track at 0; resume < intro starts at the intro.
+/// - End-of-track order: sleep-timer consumption first, then loop single,
+///   then shuffle/list-loop advance (autoNext), then sequential advance
+///   (autoNext), else pause at the end ("已听到最新一集" at queue end).
+/// - Shuffle via PlaybackShuffle (no immediate repeats, history-aware
+///   previous/next); list-loop wraps; manual next honours an elapsed
+///   countdown sleep before advancing (upstream next() behaviour).
+/// - Audio session per IosAudio.swift: .playback/.spokenAudio, activated
+///   when playback actually starts, deactivated on pause with
+///   .notifyOthersOnDeactivation; interruption-began pauses and drops
+///   session ownership, interruption-ended resumes only when the system
+///   says shouldResume; route-change oldDeviceUnavailable pauses.
+///
+/// Deliberate deviations from upstream:
+/// - Direct remote streaming: upstream's iOS side only ever plays local
+///   files produced by its media pipeline (download/precache); this
+///   rewrite streams the resolved URL directly (pipeline dropped by
+///   design). Audio URLs come exclusively from XmlyClient.resolve().
+/// - No cross-page album fetching at queue boundaries: upstream loads
+///   the adjacent album catalogue page when next/previous runs off the
+///   loaded queue (and loads the *whole* album for shuffle/list-loop).
+///   Here the queue is exactly what the caller passed; boundary fetch
+///   belongs to the album-page batch, which owns catalogue paging.
+/// - No prefetch of the next track's URL (upstream _prefetchNext) and no
+///   final-URI tightening via ResolvedAudio.rememberFinalUri (the batch-2
+///   client already dropped the media probe those fed on).
+/// - Queue/session restore is lighter: the last queue + cursor persist
+///   and restore paused (item loads lazily on play), without upstream's
+///   repair/journal machinery.
+/// - Speed changes from the player write the *global* setting; the
+///   per-album speed override exists in the data model (settings page
+///   batch may write it) but the player panel does not.
+
+// MARK: - Progress sink (official sync deferred)
+
+/// Receives playback progress events for official-history sync.
+///
+/// Upstream reports progress to the official service through
+/// official_progress.dart (468 lines) and keeps a listening ledger for
+/// quota accounting. The ledger is dropped with the quota system, and
+/// the official sync port is deferred to a later batch — this protocol
+/// is the seam it will plug into. THIS BATCH: only NullProgressSink is
+/// wired; local resume (UserDefaults, below) is the source of truth and
+/// is fully functional without any sink.
+protocol ProgressSink: AnyObject {
+    func playbackStarted(track: Track, position: TimeInterval)
+    func playbackProgress(track: Track, position: TimeInterval, duration: TimeInterval)
+    func playbackPaused(track: Track, position: TimeInterval)
+    func playbackFinished(track: Track)
+}
+
+final class NullProgressSink: ProgressSink {
+    func playbackStarted(track: Track, position: TimeInterval) {}
+    func playbackProgress(track: Track, position: TimeInterval, duration: TimeInterval) {}
+    func playbackPaused(track: Track, position: TimeInterval) {}
+    func playbackFinished(track: Track) {}
+}
+
+// MARK: - PlaybackQueue (upstream xmly_models.dart, simplified)
+
+/// In-memory playback queue. Upstream's version additionally carries
+/// album paging state (albumPage/albumTotal/albumPageSize) and per-track
+/// account identities for its cross-page tail loading and multi-account
+/// admission; both are dropped here (see header deviations), leaving the
+/// tracks + cursor + source identity the engine actually uses.
+struct PlaybackQueue: Codable, Equatable {
+    var tracks: [Track] = []
+    var cursor: Int = -1
+    var sourceAlbumId: String = ""
+    /// "album" | "updates" | "custom" (upstream source values).
+    var source: String = "custom"
+
+    var current: Track? {
+        tracks.indices.contains(cursor) ? tracks[cursor] : nil
+    }
+    var isEmpty: Bool { tracks.isEmpty }
+}
+
+// MARK: - PlaybackPolicy (runtime half of playback_policy.dart)
+
+/// Per-track playback decisions: skip intro/outro, resume placement and
+/// sleep-timer arming/polling. Faithful port of upstream `PlaybackPolicy`
+/// with the sleep *action* collapsed to a Bool (the only action this
+/// rewrite supports is pause; see SleepRequest). The cloud-resume rule
+/// (resume > 95% of the adjusted end restarts) is not ported — local
+/// resume only, matching the deferred official sync.
+final class PlaybackPolicy {
+    private(set) var settings: PlaybackSettings
+    private var duration: Double = 0
+    private var started = false
+    private var manual = false
+    private var finished = false
+
+    private(set) var sleepRequest: SleepRequest?
+    private(set) var sleepDeadline: Date?
+    private(set) var sleepWaitingForEnd = false
+
+    init(settings: PlaybackSettings) {
+        self.settings = settings
+    }
+
+    var warning: String? {
+        duration > 0
+            && Double(settings.skipIntroSeconds + settings.skipOutroSeconds) >= duration
+            ? "片头和片尾合计不小于本集时长，已关闭本集自动跳过"
+            : nil
+    }
+
+    private var canSkip: Bool { !manual && duration > 0 && warning == nil }
+
+    /// Begins a track; returns the position playback should start from.
+    @discardableResult
+    func start(duration rawDuration: Double, resumePosition: Double,
+               settings newSettings: PlaybackSettings, manualReplay: Bool) -> Double {
+        settings = newSettings
+        duration = Self.knownDuration(rawDuration)
+        started = true
+        manual = manualReplay
+        finished = false
+        var resume = clamp(resumePosition)
+        let end = duration - (canSkip ? Double(settings.skipOutroSeconds) : 0)
+        if !manualReplay && end > 0 && resume >= end {
+            resume = 0
+        }
+        return canSkip && resume < Double(settings.skipIntroSeconds)
+            ? Double(settings.skipIntroSeconds)
+            : resume
+    }
+
+    func updateSettings(_ newSettings: PlaybackSettings) {
+        settings = newSettings
+    }
+
+    /// When settings change mid-track, an un-listened intro may advance —
+    /// never past a position the listener deliberately chose.
+    func introSeekPosition(_ position: Double) -> Double? {
+        guard started, !finished, canSkip, position.isFinite, position >= 0,
+              position < Double(settings.skipIntroSeconds) else { return nil }
+        return Double(settings.skipIntroSeconds)
+    }
+
+    /// Returns true exactly once per track, when it completes — by the
+    /// physical end event, by reaching the end, or by crossing the outro
+    /// threshold (upstream observe()).
+    func observe(position: Double, duration newDuration: Double? = nil,
+                 completed: Bool = false) -> Bool {
+        guard started else { return false }
+        if let newDuration { duration = Self.knownDuration(newDuration) }
+        if finished { return false }
+        let atEnd = position.isFinite && duration > 0 && position >= duration
+        let atOutro = canSkip && settings.skipOutroSeconds > 0
+            && position.isFinite
+            && position >= duration - Double(settings.skipOutroSeconds)
+        guard completed || atEnd || atOutro else { return false }
+        finished = true
+        return true
+    }
+
+    @discardableResult
+    func manualSeek(_ position: Double) -> Double {
+        manual = true
+        return clamp(position)
+    }
+
+    // MARK: Sleep (upstream armSleep / pollSleep / onChapterEnd)
+
+    func armSleep(_ request: SleepRequest) {
+        sleepRequest = request
+        sleepWaitingForEnd = false
+        sleepDeadline = request.mode == .afterDuration
+            ? Date().addingTimeInterval(TimeInterval(request.minutes * 60))
+            : nil
+    }
+
+    func cancelSleep() {
+        sleepRequest = nil
+        sleepDeadline = nil
+        sleepWaitingForEnd = false
+    }
+
+    var sleepRemaining: TimeInterval? {
+        guard let sleepDeadline else { return nil }
+        return max(0, sleepDeadline.timeIntervalSinceNow)
+    }
+
+    private func consumeSleep() -> Bool {
+        guard sleepRequest != nil else { return false }
+        cancelSleep()
+        return true
+    }
+
+    /// True when a countdown sleep should fire now.
+    func pollSleep() -> Bool {
+        guard let request = sleepRequest, request.mode == .afterDuration,
+              let sleepDeadline, !Date().isBefore(sleepDeadline) else { return false }
+        if request.waitForEnd {
+            sleepWaitingForEnd = true
+            return false
+        }
+        return consumeSleep()
+    }
+
+    /// True when the sleep should fire because a track just ended.
+    func onChapterEnd() -> Bool {
+        guard let request = sleepRequest else { return false }
+        if request.mode == .endOfTrack { return consumeSleep() }
+        if sleepWaitingForEnd
+            || (sleepDeadline.map { !Date().isBefore($0) } ?? false) {
+            return consumeSleep()
+        }
+        return false
+    }
+
+    private static func knownDuration(_ value: Double) -> Double {
+        value.isFinite && value > 0 ? value : 0
+    }
+
+    private func clamp(_ position: Double) -> Double {
+        if !position.isFinite || position < 0 { return 0 }
+        return duration > 0 && position > duration ? duration : position
+    }
+}
+
+// MARK: - PlayerEngine
+
+enum PlayerState: Equatable {
+    case idle, loading, playing, paused, ended, failed
+}
+
+@MainActor
+@Observable
+final class PlayerEngine {
+    // Observable state (UI + MiniPlayer + NowPlaying read these).
+    private(set) var queue = PlaybackQueue()
+    private(set) var state: PlayerState = .idle
+    private(set) var isPlaying = false
+    private(set) var isBuffering = false
+    private(set) var position: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    private(set) var effectiveSpeed: Double = 1
+    private(set) var statusMessage: String?
+    private(set) var errorMessage: String?
+    private(set) var sleepRequest: SleepRequest?
+    private(set) var sleepWaitingForEnd = false
+    private(set) var sleepRemaining: TimeInterval?
+
+    var currentTrack: Track? { queue.current }
+    var hasCurrentTrack: Bool { currentTrack != nil }
+
+    // Dependencies.
+    @ObservationIgnored private let clientProvider: () throws -> XmlyClient
+    @ObservationIgnored private var client: XmlyClient?
+    @ObservationIgnored let settings: PlaybackSettingsStore
+    @ObservationIgnored private let sink: ProgressSink
+    /// Optional album skip-recommendation source (interface only this
+    /// batch; see PlaybackSettings.swift). Nil = no recommendations.
+    @ObservationIgnored var skipRecommendationProvider: SkipRecommendationProviding?
+
+    // Playback internals.
+    @ObservationIgnored private let player = AVPlayer()
+    @ObservationIgnored private let policy: PlaybackPolicy
+    @ObservationIgnored private let shuffle = PlaybackShuffle()
+    @ObservationIgnored private let nowPlaying = NowPlayingController()
+    @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private var wantsPlayback = false
+    @ObservationIgnored private var interrupted = false
+    @ObservationIgnored private var sessionActive = false
+    @ObservationIgnored private var needsLoad = false
+    @ObservationIgnored private var pendingStart: TimeInterval?
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
+    @ObservationIgnored private var itemTokens: [NSObjectProtocol] = []
+    @ObservationIgnored private var sessionTokens: [NSObjectProtocol] = []
+
+    // Local resume store: track number -> seconds (JSON in UserDefaults).
+    @ObservationIgnored private var progressStore: [String: Double] = [:]
+    @ObservationIgnored private var lastProgressSave = Date.distantPast
+    @ObservationIgnored private var lastSinkReport = Date.distantPast
+    @ObservationIgnored private let defaults: UserDefaults
+
+    private static let progressKey = "xmgo.playback.progress.v1"
+    private static let sessionKey = "xmgo.playback.session.v1"
+
+    init(clientProvider: @escaping () throws -> XmlyClient,
+         settings: PlaybackSettingsStore,
+         sink: ProgressSink = NullProgressSink(),
+         defaults: UserDefaults = .standard) {
+        self.clientProvider = clientProvider
+        self.settings = settings
+        self.sink = sink
+        self.defaults = defaults
+        self.policy = PlaybackPolicy(settings: settings.global)
+        self.effectiveSpeed = settings.global.speed
+        if let data = defaults.data(forKey: Self.progressKey),
+           let stored = try? JSONDecoder().decode([String: Double].self, from: data) {
+            progressStore = stored
+        }
+        configurePlayer()
+        configureRemoteCommands()
+    }
+
+    deinit {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        statusObservation?.invalidate()
+        timeControlObservation?.invalidate()
+        for token in itemTokens + sessionTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    // MARK: Setup
+
+    private func configurePlayer() {
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.tick() }
+        }
+        timeControlObservation = player.observe(
+            \.timeControlStatus, options: [.new]
+        ) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                MainActor.assumeIsolated { self.syncPlayState() }
+            }
+        }
+        let center = NotificationCenter.default
+        sessionTokens.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main
+        ) { [weak self] notice in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.handleInterruption(notice) }
+        })
+        sessionTokens.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] notice in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.handleRouteChange(notice) }
+        })
+    }
+
+    private func configureRemoteCommands() {
+        nowPlaying.onPlay = { [weak self] in self?.play() }
+        nowPlaying.onPause = { [weak self] in self?.pause() }
+        nowPlaying.onTogglePlayPause = { [weak self] in self?.togglePlayPause() }
+        nowPlaying.onNextTrack = { [weak self] in self?.next() }
+        nowPlaying.onPreviousTrack = { [weak self] in self?.previous() }
+        nowPlaying.onSeek = { [weak self] position in self?.seek(to: position) }
+        nowPlaying.onSkip = { [weak self] delta in
+            guard let self else { return }
+            self.seek(to: self.position + delta)
+        }
+        nowPlaying.onRateChange = { [weak self] rate in self?.setSpeed(rate) }
+        nowPlaying.configure()
+    }
+
+    // MARK: Queue entry points
+
+    /// Starts a new queue (album / updates / custom list) at startIndex.
+    func play(tracks: [Track], startIndex: Int = 0,
+              sourceAlbumId: String = "", source: String? = nil) {
+        guard !tracks.isEmpty else { return }
+        saveProgressForCurrent()
+        let clampedIndex = min(max(startIndex, 0), tracks.count - 1)
+        queue = PlaybackQueue(
+            tracks: Array(tracks.prefix(xmlyMaxQueueTracks)),
+            cursor: clampedIndex,
+            sourceAlbumId: sourceAlbumId,
+            source: source ?? (sourceAlbumId.isEmpty ? "custom" : "album"))
+        shuffle.reset()
+        persistSession()
+        loadCurrent(autoplay: true, startPosition: nil, manualReplay: false)
+    }
+
+    /// Plays a single track as a one-item custom queue.
+    func play(track: Track) {
+        play(tracks: [track], startIndex: 0)
+    }
+
+    func playQueueItem(_ index: Int) {
+        guard queue.tracks.indices.contains(index) else { return }
+        if index == queue.cursor {
+            if needsLoad {
+                loadCurrent(autoplay: true, startPosition: nil, manualReplay: false)
+            } else {
+                play()
+            }
+            return
+        }
+        selectIndex(index)
+    }
+
+    /// Inserts a track right after the current one (upstream playNext).
+    func playNext(_ track: Track) {
+        if queue.isEmpty {
+            play(tracks: [track], startIndex: 0)
+            return
+        }
+        if let existing = queue.tracks.firstIndex(where: { $0.id == track.id }) {
+            if existing == queue.cursor { return }
+            queue.tracks.remove(at: existing)
+            if existing < queue.cursor { queue.cursor -= 1 }
+        }
+        queue.tracks.insert(track, at: queue.cursor + 1)
+        persistSession()
+    }
+
+    /// Appends a track to the queue (upstream addToQueue).
+    func appendToQueue(_ track: Track) {
+        if queue.isEmpty {
+            queue = PlaybackQueue(tracks: [track], cursor: 0)
+            persistSession()
+            loadCurrent(autoplay: false, startPosition: nil, manualReplay: false)
+            return
+        }
+        guard !queue.tracks.contains(where: { $0.id == track.id }) else { return }
+        queue.tracks.append(track)
+        persistSession()
+    }
+
+    func removeFromQueue(at index: Int) {
+        guard queue.tracks.indices.contains(index) else { return }
+        let removingCurrent = index == queue.cursor
+        if removingCurrent { saveProgressForCurrent() }
+        queue.tracks.remove(at: index)
+        if queue.tracks.isEmpty {
+            stop()
+            return
+        }
+        if index < queue.cursor {
+            queue.cursor -= 1
+        } else if removingCurrent {
+            epoch += 1
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            queue.cursor = min(index, queue.tracks.count - 1)
+            loadCurrent(autoplay: wantsPlayback,
+                        startPosition: nil, manualReplay: false)
+        }
+        persistSession()
+    }
+
+    /// Clears playback and the queue entirely.
+    func stop() {
+        epoch += 1
+        wantsPlayback = false
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        queue = PlaybackQueue()
+        state = .idle
+        isPlaying = false
+        isBuffering = false
+        position = 0
+        duration = 0
+        statusMessage = nil
+        errorMessage = nil
+        cancelSleep()
+        nowPlaying.clear()
+        defaults.removeObject(forKey: Self.sessionKey)
+    }
+
+    // MARK: Transport
+
+    func togglePlayPause() {
+        if wantsPlayback { pause() } else { play() }
+    }
+
+    func play() {
+        guard currentTrack != nil else { return }
+        if needsLoad {
+            loadCurrent(autoplay: true, startPosition: nil, manualReplay: false)
+            return
+        }
+        wantsPlayback = true
+        activateSessionAndPlay()
+    }
+
+    func pause() {
+        wantsPlayback = false
+        player.pause()
+        deactivateSession()
+        if state == .playing || state == .loading { state = .paused }
+        isPlaying = false
+        saveProgressForCurrent(force: true)
+        if let track = currentTrack {
+            sink.playbackPaused(track: track, position: position)
+        }
+        updateNowPlaying()
+    }
+
+    func next() {
+        guard currentTrack != nil else { return }
+        // Upstream: an elapsed countdown sleep pre-empts a manual next.
+        if policy.pollSleep() {
+            fireSleep()
+            return
+        }
+        switch currentSettings.loopMode {
+        case .shuffle, .all:
+            advanceOrder()
+        default:
+            if !advanceSequential() {
+                wantsPlayback = false
+                player.pause()
+                state = .paused
+                statusMessage = "已听到最新一集"
+                updateNowPlaying()
+            }
+        }
+    }
+
+    func previous() {
+        guard currentTrack != nil else { return }
+        switch currentSettings.loopMode {
+        case .shuffle, .all:
+            advanceOrder(previous: true)
+        default:
+            if queue.cursor > 0 {
+                selectIndex(queue.cursor - 1)
+            } else {
+                replay()
+            }
+        }
+    }
+
+    /// Restarts the current track from the true beginning (a deliberate
+    /// replay never re-applies the intro skip).
+    func replay() {
+        guard currentTrack != nil else { return }
+        loadCurrent(autoplay: true, startPosition: 0, manualReplay: true)
+    }
+
+    func retry() {
+        guard currentTrack != nil else { return }
+        loadCurrent(autoplay: true, startPosition: position, manualReplay: true)
+    }
+
+    func seek(to seconds: Double) {
+        guard currentTrack != nil, seconds.isFinite else { return }
+        let target = policy.manualSeek(seconds)
+        position = target
+        if needsLoad {
+            // Restored session: remember where to start when it loads.
+            if let number = currentTrack?.number {
+                saveProgress(trackId: number, position: target, force: true)
+            }
+            return
+        }
+        if player.currentItem?.status == .readyToPlay {
+            seekInternal(to: target, thenPlay: wantsPlayback)
+        } else {
+            pendingStart = target
+        }
+        updateNowPlaying()
+    }
+
+    func skipForward() {
+        seek(to: position + Double(currentSettings.seekForwardSeconds))
+    }
+
+    func skipBackward() {
+        seek(to: position - Double(currentSettings.seekBackwardSeconds))
+    }
+
+    // MARK: Speed
+
+    func setSpeed(_ value: Double) {
+        settings.updateGlobal { $0.speed = value }
+        refreshEffectiveSpeed()
+        if isPlaying {
+            player.rate = Float(effectiveSpeed)
+        }
+        updateNowPlaying()
+    }
+
+    // MARK: Sleep timer
+
+    func setSleep(_ request: SleepRequest) {
+        let request = request.clamped()
+        settings.setSleepPreset(request)
+        policy.armSleep(request)
+        sleepRequest = policy.sleepRequest
+        sleepWaitingForEnd = false
+        sleepRemaining = policy.sleepRemaining
+        statusMessage = nil
+    }
+
+    func cancelSleep() {
+        policy.cancelSleep()
+        sleepRequest = nil
+        sleepWaitingForEnd = false
+        sleepRemaining = nil
+    }
+
+    private func fireSleep() {
+        cancelSleep()
+        wantsPlayback = false
+        player.pause()
+        deactivateSession()
+        state = .paused
+        isPlaying = false
+        statusMessage = "定时关闭，已暂停"
+        saveProgressForCurrent(force: true)
+        if let track = currentTrack {
+            sink.playbackPaused(track: track, position: position)
+        }
+        updateNowPlaying()
+    }
+
+    // MARK: Session restore
+
+    /// Restores the last persisted queue (paused; the audio item loads
+    /// lazily on the first play command).
+    func restoreLastSession() {
+        guard queue.isEmpty,
+              let data = defaults.data(forKey: Self.sessionKey),
+              let restored = try? JSONDecoder().decode(PlaybackQueue.self, from: data),
+              !restored.tracks.isEmpty,
+              restored.tracks.indices.contains(restored.cursor)
+        else { return }
+        queue = restored
+        if let track = currentTrack {
+            duration = track.duration
+            position = settings.global.disableLocalResume
+                ? 0
+                : (progressStore[track.number] ?? 0)
+        }
+        needsLoad = true
+        state = .paused
+        refreshEffectiveSpeed()
+        updateNowPlaying()
+    }
+
+    // MARK: Loading
+
+    private var currentAlbumId: String {
+        if !queue.sourceAlbumId.isEmpty { return queue.sourceAlbumId }
+        return currentTrack?.albumId ?? ""
+    }
+
+    private var currentSettings: PlaybackSettings {
+        settings.effective(albumId: currentAlbumId.isEmpty ? nil : currentAlbumId)
+    }
+
+    private func resolveClient() throws -> XmlyClient {
+        if let client { return client }
+        let made = try clientProvider()
+        client = made
+        return made
+    }
+
+    private func loadCurrent(autoplay: Bool, startPosition: Double?, manualReplay: Bool) {
+        guard let track = currentTrack else { return }
+        epoch += 1
+        let myEpoch = epoch
+        wantsPlayback = autoplay
+        needsLoad = false
+        state = .loading
+        isBuffering = true
+        errorMessage = nil
+        statusMessage = nil
+        position = 0
+        duration = track.duration
+        refreshEffectiveSpeed()
+        fetchSkipRecommendationIfNeeded(for: track)
+        updateNowPlaying()
+        let client: XmlyClient
+        do {
+            client = try resolveClient()
+        } catch {
+            fail(error)
+            return
+        }
+        Task { [weak self] in
+            do {
+                let audio = try await client.resolve(trackId: track.number)
+                guard let self, self.epoch == myEpoch,
+                      self.currentTrack?.id == track.id else { return }
+                self.apply(audio: audio, startPosition: startPosition,
+                           manualReplay: manualReplay)
+            } catch {
+                guard let self, self.epoch == myEpoch else { return }
+                self.fail(error)
+            }
+        }
+    }
+
+    private func apply(audio: ResolvedAudio, startPosition: Double?, manualReplay: Bool) {
+        let item: AVPlayerItem
+        if audio.headers.isEmpty {
+            item = AVPlayerItem(url: audio.uri)
+        } else {
+            let asset = AVURLAsset(
+                url: audio.uri,
+                options: ["AVURLAssetHTTPHeaderFieldsKey": audio.headers])
+            item = AVPlayerItem(asset: asset)
+        }
+        attachItemObservers(item)
+        player.replaceCurrentItem(with: item)
+        let resume: Double
+        if let startPosition {
+            resume = startPosition
+        } else if settings.global.disableLocalResume {
+            resume = 0
+        } else {
+            resume = progressStore[audio.track.number] ?? 0
+        }
+        let start = policy.start(
+            duration: audio.track.duration,
+            resumePosition: resume,
+            settings: currentSettings,
+            manualReplay: manualReplay)
+        pendingStart = start
+        position = start
+        duration = audio.track.duration
+        sink.playbackStarted(track: audio.track, position: start)
+        updateNowPlaying()
+    }
+
+    private func attachItemObservers(_ item: AVPlayerItem) {
+        statusObservation?.invalidate()
+        statusObservation = item.observe(\.status, options: [.initial, .new]) {
+            [weak self, weak item] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let item else { return }
+                MainActor.assumeIsolated { self.itemStatusChanged(item) }
+            }
+        }
+        for token in itemTokens { NotificationCenter.default.removeObserver(token) }
+        itemTokens.removeAll()
+        let center = NotificationCenter.default
+        itemTokens.append(center.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self, weak item] _ in
+            guard let self, let item, self.player.currentItem === item else { return }
+            MainActor.assumeIsolated { self.itemDidPlayToEnd() }
+        })
+        itemTokens.append(center.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self, weak item] _ in
+            guard let self, let item, self.player.currentItem === item else { return }
+            MainActor.assumeIsolated { self.failMessage("音频读取中断，请重试") }
+        })
+    }
+
+    private func itemStatusChanged(_ item: AVPlayerItem) {
+        guard player.currentItem === item else { return }
+        switch item.status {
+        case .failed:
+            failMessage(item.error?.localizedDescription ?? "载入音频失败")
+        case .readyToPlay:
+            let itemDuration = item.duration.seconds
+            if itemDuration.isFinite, itemDuration > 0 {
+                duration = itemDuration
+            }
+            if let pendingStart {
+                self.pendingStart = nil
+                seekInternal(to: pendingStart, thenPlay: wantsPlayback)
+            } else if wantsPlayback {
+                activateSessionAndPlay()
+            }
+        default:
+            break
+        }
+    }
+
+    private func itemDidPlayToEnd() {
+        if policy.observe(position: duration, duration: duration, completed: true) {
+            handleFinish()
+        }
+    }
+
+    // MARK: Finish / advance
+
+    private func handleFinish() {
+        guard let track = currentTrack else { return }
+        saveProgress(trackId: track.number, position: duration, force: true)
+        sink.playbackFinished(track: track)
+        if policy.onChapterEnd() {
+            fireSleep()
+            return
+        }
+        let settings = policy.settings
+        if settings.loopMode == .single {
+            loadCurrent(autoplay: true, startPosition: 0, manualReplay: false)
+            return
+        }
+        if settings.autoNext, settings.loopMode == .shuffle || settings.loopMode == .all {
+            advanceOrder(automatic: true)
+            return
+        }
+        if settings.autoNext, advanceSequential() {
+            return
+        }
+        wantsPlayback = false
+        player.pause()
+        state = .ended
+        isPlaying = false
+        if queue.cursor >= queue.tracks.count - 1 {
+            statusMessage = "已听到最新一集"
+        }
+        updateNowPlaying()
+    }
+
+    @discardableResult
+    private func advanceSequential() -> Bool {
+        guard queue.cursor + 1 < queue.tracks.count else { return false }
+        selectIndex(queue.cursor + 1)
+        return true
+    }
+
+    private func advanceOrder(previous: Bool = false, automatic: Bool = false) {
+        guard let track = currentTrack, !queue.tracks.isEmpty else { return }
+        switch currentSettings.loopMode {
+        case .shuffle:
+            guard let picked = shuffle.pick(
+                    items: queue.tracks.map(\.id), current: track.id,
+                    previous: previous),
+                  let index = queue.tracks.firstIndex(where: { $0.id == picked })
+            else { return }
+            selectIndex(index)
+        case .all:
+            let count = queue.tracks.count
+            let index = previous
+                ? (queue.cursor - 1 + count) % count
+                : (queue.cursor + 1) % count
+            selectIndex(index)
+        default:
+            if !automatic { _ = advanceSequential() }
+        }
+    }
+
+    private func selectIndex(_ index: Int) {
+        guard queue.tracks.indices.contains(index) else { return }
+        saveProgressForCurrent(force: true)
+        queue.cursor = index
+        persistSession()
+        loadCurrent(autoplay: true, startPosition: nil, manualReplay: false)
+    }
+
+    // MARK: Tick
+
+    private func tick() {
+        sleepRemaining = policy.sleepRemaining
+        sleepWaitingForEnd = policy.sleepWaitingForEnd
+        guard let item = player.currentItem, item.status == .readyToPlay else { return }
+        let now = player.currentTime().seconds
+        if now.isFinite, now >= 0 { position = now }
+        let itemDuration = item.duration.seconds
+        if itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
+        // Settings may be edited from another screen mid-track.
+        refreshEffectiveSpeed()
+        if isPlaying, abs(Double(player.rate) - effectiveSpeed) > 0.001 {
+            player.rate = Float(effectiveSpeed)
+        }
+        policy.updateSettings(currentSettings)
+        if let intro = policy.introSeekPosition(position) {
+            seekInternal(to: intro, thenPlay: wantsPlayback)
+            return
+        }
+        if wantsPlayback {
+            if policy.observe(position: position, duration: duration) {
+                handleFinish()
+                return
+            }
+            if policy.pollSleep() {
+                fireSleep()
+                return
+            }
+        }
+        if isPlaying {
+            saveProgressForCurrent()
+            if Date().timeIntervalSince(lastSinkReport) >= 15, let track = currentTrack {
+                lastSinkReport = Date()
+                sink.playbackProgress(track: track, position: position, duration: duration)
+            }
+        }
+        updateNowPlaying()
+    }
+
+    // MARK: Audio session (IosAudio.swift behaviour)
+
+    private func activateSessionAndPlay() {
+        guard !interrupted, player.currentItem?.status == .readyToPlay,
+              pendingStart == nil else { return }
+        do {
+            if !sessionActive {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .spokenAudio)
+                try session.setActive(true)
+                sessionActive = true
+            }
+        } catch {
+            failMessage("无法启用音频输出")
+            return
+        }
+        player.playImmediately(atRate: Float(effectiveSpeed))
+    }
+
+    private func deactivateSession() {
+        guard sessionActive else { return }
+        try? AVAudioSession.sharedInstance().setActive(
+            false, options: .notifyOthersOnDeactivation)
+        sessionActive = false
+    }
+
+    private func handleInterruption(_ notice: Notification) {
+        guard let raw = notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            interrupted = true
+            sessionActive = false
+            player.pause()
+            syncPlayState()
+        case .ended:
+            interrupted = false
+            let options = AVAudioSession.InterruptionOptions(
+                rawValue: notice.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            if options.contains(.shouldResume), wantsPlayback {
+                activateSessionAndPlay()
+            } else if !options.contains(.shouldResume) {
+                wantsPlayback = false
+            }
+            syncPlayState()
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(_ notice: Notification) {
+        guard let raw = notice.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable
+        else { return }
+        // Headphones unplugged / Bluetooth device gone: pause, like upstream.
+        wantsPlayback = false
+        player.pause()
+        deactivateSession()
+        syncPlayState()
+    }
+
+    // MARK: Helpers
+
+    private func seekInternal(to seconds: Double, thenPlay: Bool) {
+        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) {
+            [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                MainActor.assumeIsolated {
+                    if thenPlay, self.wantsPlayback {
+                        self.activateSessionAndPlay()
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncPlayState() {
+        switch player.timeControlStatus {
+        case .playing:
+            isPlaying = true
+            isBuffering = false
+            if state == .loading || state == .paused { state = .playing }
+        case .waitingToPlayAtSpecifiedRate:
+            isBuffering = true
+            isPlaying = false
+        case .paused:
+            isPlaying = false
+            isBuffering = false
+            if state == .playing || state == .loading { state = .paused }
+        @unknown default:
+            break
+        }
+        updateNowPlaying()
+    }
+
+    private func fail(_ error: Error) {
+        if let exception = error as? XmlyException {
+            failMessage(exception.message)
+        } else {
+            failMessage(error.localizedDescription)
+        }
+    }
+
+    private func failMessage(_ message: String) {
+        epoch += 1
+        wantsPlayback = false
+        player.pause()
+        state = .failed
+        isPlaying = false
+        isBuffering = false
+        errorMessage = message
+        updateNowPlaying()
+    }
+
+    private func refreshEffectiveSpeed() {
+        effectiveSpeed = currentSettings.speed
+    }
+
+    private func fetchSkipRecommendationIfNeeded(for track: Track) {
+        let albumId = currentAlbumId
+        guard !albumId.isEmpty,
+              settings.recommendation(forAlbum: albumId) == nil,
+              settings.overrides(forAlbum: albumId) == nil,
+              let provider = skipRecommendationProvider
+        else { return }
+        Task { [weak self] in
+            guard let recommendation = await provider.recommendation(albumId: albumId)
+            else { return }
+            guard let self else { return }
+            self.settings.storeRecommendation(recommendation, albumId: albumId)
+            self.policy.updateSettings(self.currentSettings)
+            self.refreshEffectiveSpeed()
+        }
+    }
+
+    private func updateNowPlaying() {
+        let mode = currentSettings.loopMode
+        let canNext = queue.tracks.count > 1
+            || queue.cursor + 1 < queue.tracks.count
+        let canPrevious = queue.cursor > 0 || queue.tracks.count > 1
+            || mode == .shuffle || mode == .all
+        nowPlaying.update(
+            track: currentTrack,
+            isPlaying: isPlaying,
+            rate: effectiveSpeed,
+            position: position,
+            duration: duration,
+            canNext: canNext,
+            canPrevious: canPrevious,
+            skipForwardSeconds: currentSettings.seekForwardSeconds,
+            skipBackwardSeconds: currentSettings.seekBackwardSeconds)
+    }
+
+    // MARK: Local progress persistence
+
+    private func saveProgressForCurrent(force: Bool = false) {
+        guard let track = currentTrack else { return }
+        saveProgress(trackId: track.number, position: position, force: force)
+    }
+
+    private func saveProgress(trackId: String, position: TimeInterval, force: Bool = false) {
+        guard !trackId.isEmpty, position.isFinite, position >= 0 else { return }
+        if !force, Date().timeIntervalSince(lastProgressSave) < 5 { return }
+        lastProgressSave = Date()
+        progressStore[trackId] = position
+        if progressStore.count > 2000 {
+            // Crude cap: drop the lexicographically first half.
+            for key in progressStore.keys.sorted().prefix(1000) {
+                progressStore.removeValue(forKey: key)
+            }
+        }
+        if let data = try? JSONEncoder().encode(progressStore) {
+            defaults.set(data, forKey: Self.progressKey)
+        }
+    }
+
+    private func persistSession() {
+        guard !queue.tracks.isEmpty,
+              let data = try? JSONEncoder().encode(queue) else { return }
+        defaults.set(data, forKey: Self.sessionKey)
+    }
+}
