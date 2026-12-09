@@ -41,6 +41,75 @@ final class AlbumQueuePager {
     }
 }
 
+// MARK: - Album page cache (batch 20)
+//
+// Process-lifetime snapshots of recently visited album pages, so
+// re-entering an album (even the same one, seconds later) renders
+// the catalogue at once instead of re-fetching detail + pages from
+// scratch. A snapshot mirrors exactly what AlbumView had on screen:
+// the album detail, the loaded catalogue prefix in the current sort
+// order, the paging cursor, the subscription state and the track
+// the user was last looking at. Cloud resume state is deliberately
+// NOT snapshotted — it is re-fetched on every entry (see
+// silentRefresh / loadAccountState), so the cache can never mask a
+// fresher cloud progress point.
+
+struct AlbumSnapshot {
+    let albumId: String
+    /// Account identity the snapshot's account-bound fields
+    /// (subscribed) belong to; catalogue data itself is public and
+    /// identity-independent.
+    var identity: String
+    var album: Album
+    var tracks: [Track]
+    /// Last loaded catalogue page (1-based, matches `page` in the view).
+    var page: Int
+    var total: Int
+    var ascending: Bool
+    var subscribed: Bool?
+    var playCount: Int?
+    /// Last track row that entered the viewport; the restore anchor.
+    var lastSeenTrackId: String?
+}
+
+@MainActor
+@Observable
+final class AlbumCacheStore {
+    private(set) var snapshots: [String: AlbumSnapshot] = [:]
+    @ObservationIgnored private var recency: [String] = []
+    private let capacity = 5
+
+    func snapshot(for albumId: String) -> AlbumSnapshot? {
+        guard let snapshot = snapshots[albumId] else { return nil }
+        touch(albumId)
+        return snapshot
+    }
+
+    func store(_ snapshot: AlbumSnapshot) {
+        snapshots[snapshot.albumId] = snapshot
+        touch(snapshot.albumId)
+        while recency.count > capacity {
+            let victim = recency.removeFirst()
+            snapshots.removeValue(forKey: victim)
+        }
+    }
+
+    /// Anchor-only write-through from row appearances: cheaper than
+    /// rebuilding a whole snapshot per scrolled row, and it never
+    /// touches the catalogue fields.
+    func updateAnchor(albumId: String, trackId: String) {
+        guard var snapshot = snapshots[albumId],
+              snapshot.lastSeenTrackId != trackId else { return }
+        snapshot.lastSeenTrackId = trackId
+        snapshots[albumId] = snapshot
+    }
+
+    private func touch(_ albumId: String) {
+        recency.removeAll { $0 == albumId }
+        recency.append(albumId)
+    }
+}
+
 // MARK: - Album page (batch 5b; MeloX-style redesign in batch 9)
 //
 // Layout follows the Apple Music / MeloX album page: cover-colour
@@ -78,11 +147,16 @@ struct AlbumView: View {
     @State private var commentTrack: Track?
     @State private var showComments = false
     @State private var showReviews = false
+    @State private var showAnchor = false
     // Batch 9: play count (overview `playTimes`, falling back to the
     // album payload's whitelisted `play`) + intro folding + ambient tint.
     @State private var playCount: Int?
     @State private var introExpanded = false
     @State private var extractor = CoverColorExtractor()
+    // Batch 20: cache anchor (last track row seen) + the one-shot
+    // scroll-restore target armed by applySnapshot.
+    @State private var lastSeenTrackId: String?
+    @State private var pendingRestoreTrackId: String?
 
     private var hasMore: Bool { tracks.count < total }
     private var displayAlbum: Album? { album ?? seed }
@@ -102,10 +176,7 @@ struct AlbumView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 16) {
-                    ShareLink(item: shareText) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.body.weight(.medium))
-                    }
+                    // Share button removed (user request, batch 17 follow-up).
                     Menu {
                         if let subscribed {
                             Button {
@@ -151,8 +222,23 @@ struct AlbumView: View {
             }
         }
         .task {
+            // Batch 20 entry flow: a cache hit renders the snapshot
+            // synchronously (no spinner, no empty flash) and then
+            // revalidates quietly; a miss — or a surviving view whose
+            // state is already populated — keeps the old behaviour
+            // split the same way (silent revalidation, never a reset).
+            let hadContent = !tracks.isEmpty
+            var appliedSnapshot = false
+            if !hadContent, let snapshot = services.albumCache.snapshot(for: albumId) {
+                applySnapshot(snapshot)
+                appliedSnapshot = true
+            }
             refreshAmbient()
-            await reload()
+            if hadContent || appliedSnapshot {
+                await silentRefresh()
+            } else {
+                await reload()
+            }
         }
     }
 
@@ -174,20 +260,45 @@ struct AlbumView: View {
             }
             .environment(\.colorScheme, .dark)
         } else {
-            List {
-                headerRow
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                    trackRow(track, index: index)
+            ScrollViewReader { proxy in
+                List {
+                    headerRow
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        trackRow(track, index: index)
+                            .id(track.id)
+                    }
+                    if isPaging || !hasMore {
+                        PagingFooterView(isLoading: isPaging, hasMore: hasMore)
+                            .listRowBackground(Color.clear)
+                    }
                 }
-                if isPaging || !hasMore {
-                    PagingFooterView(isLoading: isPaging, hasMore: hasMore)
-                        .listRowBackground(Color.clear)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.colorScheme, .dark)
+                .refreshable { await reload() }
+                // Batch 20: one-shot scroll restore. Fires from
+                // onAppear when the List is built after the snapshot
+                // was applied, or from onChange when the List was
+                // already on screen — whichever comes second; the
+                // pending id is consumed by the first one to run.
+                .onAppear { restoreScrollIfNeeded(proxy) }
+                .onChange(of: pendingRestoreTrackId) { _, _ in
+                    restoreScrollIfNeeded(proxy)
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.colorScheme, .dark)
-            .refreshable { await reload() }
+        }
+    }
+
+    /// Scrolls once to the snapshot's anchor track (no animation, so
+    /// it reads as "the page was just left here"), then disarms.
+    /// Only applySnapshot arms it — silent refreshes and user
+    /// scrolling never call this, so nothing fights the user.
+    private func restoreScrollIfNeeded(_ proxy: ScrollViewProxy) {
+        guard let target = pendingRestoreTrackId,
+              tracks.contains(where: { $0.id == target }) else { return }
+        pendingRestoreTrackId = nil
+        DispatchQueue.main.async {
+            proxy.scrollTo(target, anchor: .top)
         }
     }
 
@@ -266,22 +377,29 @@ struct AlbumView: View {
             // Tappable when the album payload carries the anchor uid
             // (Album.anchorUid); plain text otherwise.
             if let anchorUid = displayAlbum?.anchorUid {
-                NavigationLink {
-                    AnchorView(uid: anchorUid)
+                // Plain button + navigationDestination: a NavigationLink in
+                // this container renders as a full-width row with a system
+                // disclosure chevron stranded at the right edge (user flagged
+                // it as clutter). The name alone stays tappable, centred.
+                Button {
+                    showAnchor = true
                 } label: {
-                    HStack(spacing: 3) {
-                        Text(artist)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.65))
+                    Text(artist)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .buttonStyle(.plain)
+                .navigationDestination(isPresented: $showAnchor) {
+                    AnchorView(uid: anchorUid)
+                }
             } else {
                 Text(artist)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.65))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
     }
@@ -451,7 +569,7 @@ struct AlbumView: View {
                             Text("VIP")
                                 .foregroundStyle(.orange)
                         } else if track.isPaid == true {
-                            Text("付费")
+                            Text("VIP")
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -472,6 +590,12 @@ struct AlbumView: View {
         .listRowBackground(Color.clear)
         .listRowSeparatorTint(.white.opacity(0.12))
         .onAppear {
+            // Batch 20: keep the cache anchor at the last row the
+            // user actually saw, so a re-entry can restore position.
+            if lastSeenTrackId != track.id {
+                lastSeenTrackId = track.id
+                services.albumCache.updateAnchor(albumId: albumId, trackId: track.id)
+            }
             if track.id == tracks.last?.id {
                 Task { await loadMore() }
             }
@@ -548,6 +672,7 @@ struct AlbumView: View {
             try await services.experience().setSubscribed(
                 albumId: albumId, subscribed: !current)
             subscribed = !current
+            writeSnapshot()
             services.invalidateLibrary()
             statusText = !current ? "已订阅" : "已取消订阅"
         } catch {
@@ -585,6 +710,91 @@ struct AlbumView: View {
 
     // MARK: loading
 
+    // MARK: batch 20 cache plumbing
+
+    /// Renders a snapshot synchronously. Account-bound state is
+    /// honoured only when the snapshot was taken under the current
+    /// account identity — after an account switch the catalogue
+    /// (public data) still renders instantly, but `subscribed`
+    /// starts unknown again instead of leaking the previous
+    /// account's state. Arms the one-shot scroll restore when the
+    /// anchor track is part of the snapshot.
+    private func applySnapshot(_ snapshot: AlbumSnapshot) {
+        album = snapshot.album
+        tracks = snapshot.tracks
+        page = snapshot.page
+        total = snapshot.total
+        ascending = snapshot.ascending
+        playCount = snapshot.playCount
+        let identity = services.accountStore.credentials?.identity ?? "anonymous"
+        subscribed = snapshot.identity == identity ? snapshot.subscribed : nil
+        lastSeenTrackId = snapshot.lastSeenTrackId
+        if let anchor = snapshot.lastSeenTrackId,
+           snapshot.tracks.contains(where: { $0.id == anchor }) {
+            pendingRestoreTrackId = anchor
+        }
+        errorText = nil
+    }
+
+    /// Background revalidation after a cache hit. Re-fetches page 1
+    /// in the snapshot's sort order and compares track IDs:
+    /// - First page unchanged → the loaded catalogue (however many
+    ///   pages deep) stays exactly as it is; only detail-level
+    ///   fields move (album payload, total, play count, and — via
+    ///   loadAccountState — subscription + cloud resume record).
+    /// - First page changed (new episodes prepended in descending
+    ///   order, removals, reordering) → the loaded catalogue resets
+    ///   to the fresh first page, keeping the sort order. No
+    ///   programmatic scrolling happens either way, so a user who
+    ///   has already started scrolling is never yanked.
+    /// Failures are silent: the snapshot keeps rendering.
+    /// Cloud resume stays authoritative — cloudRecord is not part
+    /// of the snapshot and is re-fetched here on every entry, so a
+    /// fresher cloud point always wins over anything cached.
+    private func silentRefresh() async {
+        do {
+            let result = try await services.makeClient().album(
+                albumId: albumId, page: 1, ascending: ascending)
+            if !result.tracks.isEmpty || tracks.isEmpty {
+                let freshIds = result.tracks.map(\.id)
+                let cachedIds = tracks.prefix(freshIds.count).map(\.id)
+                album = result.album
+                total = result.total
+                if freshIds != cachedIds {
+                    tracks = result.tracks
+                    page = result.page
+                }
+                errorText = nil
+            }
+        } catch {
+            // Silent: the snapshot stays on screen.
+        }
+        refreshAmbient()
+        extractPlayCount(overview: nil)
+        if accountStore.isLoggedIn {
+            await loadAccountState()
+        }
+        writeSnapshot()
+    }
+
+    /// Mirrors the view's current state into the process cache.
+    /// No-ops until an album payload exists (nothing worth caching
+    /// before the first successful load).
+    private func writeSnapshot() {
+        guard let album else { return }
+        services.albumCache.store(AlbumSnapshot(
+            albumId: albumId,
+            identity: services.accountStore.credentials?.identity ?? "anonymous",
+            album: album,
+            tracks: tracks,
+            page: page,
+            total: total,
+            ascending: ascending,
+            subscribed: subscribed,
+            playCount: playCount,
+            lastSeenTrackId: lastSeenTrackId))
+    }
+
     private func reload() async {
         isLoading = tracks.isEmpty
         do {
@@ -606,6 +816,7 @@ struct AlbumView: View {
         if accountStore.isLoggedIn {
             await loadAccountState()
         }
+        writeSnapshot()
     }
 
     private func loadAccountState() async {
@@ -632,6 +843,8 @@ struct AlbumView: View {
             tracks.append(contentsOf: result.tracks.filter { !known.contains($0.id) })
             page = result.page
             total = result.total
+            // Batch 20: fold the newly loaded page into the snapshot.
+            writeSnapshot()
         } catch { }
         isPaging = false
     }
