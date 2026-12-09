@@ -23,7 +23,6 @@ final class AppServices {
     @ObservationIgnored private var _history: XmlyHistory?
     @ObservationIgnored private var _comments: XmlyComments?
     @ObservationIgnored private var _anchor: XmlyAnchor?
-    @ObservationIgnored private var _manuscript: XmlyManuscript?
 
     init(accountStore: AccountStore) {
         self.accountStore = accountStore
@@ -43,7 +42,6 @@ final class AppServices {
         _history = nil
         _comments = nil
         _anchor = nil
-        _manuscript = nil
     }
 
     func makeClient() throws -> XmlyClient {
@@ -107,15 +105,9 @@ final class AppServices {
         return service
     }
 
-    /// Batch 7: track manuscripts for the player's manuscript page.
-    /// The endpoint is anonymous, but the service rides the shared
-    /// client like the others and is rebuilt on identity changes.
-    func manuscript() throws -> XmlyManuscript {
-        if let _manuscript { return _manuscript }
-        let service = XmlyManuscript(client: try makeClient())
-        _manuscript = service
-        return service
-    }
+    // Batch 11: the manuscript() accessor was removed with the
+    // player's manuscript page (feature dropped by user decision);
+    // XmlyManuscript.swift is deleted.
 
     /// Drops the experience layer's cached library scans (favourites /
     /// subscriptions) after a mutation made elsewhere.

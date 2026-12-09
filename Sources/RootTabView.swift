@@ -54,7 +54,12 @@ struct RootTabView: View {
             }
         }
         // Batch 10: xmgo://player deep link (Live Activity / Dynamic
-        // Island tap) presents the player sheet, like a MiniPlayer tap.
+        // Island tap) presents the player, like a MiniPlayer tap.
+        // Batch 11: presentation is a full-screen cover (was a sheet)
+        // so the ambient background reaches every screen edge, MeloX
+        // style; dismissal is the player's own pull-down gesture.
+        // Both open paths (MiniPlayer tap above, this deep link) funnel
+        // through showPlayer and therefore share the full-screen cover.
         .onReceive(NotificationCenter.default.publisher(for: .xmgoOpenPlayer)) { _ in
             if playerEngine.hasCurrentTrack { showPlayer = true }
         }
@@ -64,7 +69,7 @@ struct RootTabView: View {
             try? accountStore.load()
             playerEngine.restoreLastSession()
         }
-        .sheet(isPresented: $showPlayer) {
+        .fullScreenCover(isPresented: $showPlayer) {
             PlayerView()
                 .environment(playerEngine)
                 .environment(settingsStore)

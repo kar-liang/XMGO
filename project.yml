@@ -30,6 +30,11 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UILaunchStoryboardName: ""
+        # Batch 11: storyboard-less launch screen — solid brand
+        # orange (SplashOrange colorset) under the in-app splash, so
+        # there is no white/black flash before the splash appears.
+        UILaunchScreen:
+          UIColorName: SplashOrange
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIBackgroundModes:

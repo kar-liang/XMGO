@@ -3,20 +3,59 @@ import SwiftUI
 extension Notification.Name {
     /// Posted when a `xmgo://player` deep link arrives (batch 10: the
     /// Live Activity / Dynamic Island tap target). RootTabView observes
-    /// it and presents the full player sheet — the same `showPlayer`
+    /// it and presents the full-screen player — the same `showPlayer`
     /// state the MiniPlayer tap drives.
     static let xmgoOpenPlayer = Notification.Name("xmgo.openPlayer")
 }
 
+/// Cold-start splash (batch 11): the Ximalaya cat artwork on the
+/// brand orange, shown over the (already loading) tab UI for one
+/// second, then faded out. The image asset is pre-cropped to the
+/// device aspect, so scaledToFill shows it undistorted.
+private struct SplashView: View {
+    var body: some View {
+        ZStack {
+            Color("SplashOrange")
+                .ignoresSafeArea()
+            Image("SplashCat")
+                .resizable()
+                .scaledToFill()
+                .ignoresSafeArea()
+        }
+        // Purely visual: touches pass straight through to the UI
+        // underneath, and the deep-link handler is not gated on the
+        // splash in any way.
+        .allowsHitTesting(false)
+    }
+}
+
 @main
 struct XMGOApp: App {
+    /// App-level state: initialised once per process, so the splash
+    /// appears on cold start only — returning from the background
+    /// never re-triggers it (no scenePhase involvement).
+    @State private var showSplash = true
+
     var body: some Scene {
         WindowGroup {
-            RootTabView()
-                .onOpenURL { url in
-                    guard url.scheme == "xmgo", url.host == "player" else { return }
-                    NotificationCenter.default.post(name: .xmgoOpenPlayer, object: nil)
+            ZStack {
+                RootTabView()
+                if showSplash {
+                    SplashView()
+                        .transition(.opacity)
+                        .zIndex(1)
                 }
+            }
+            .onOpenURL { url in
+                guard url.scheme == "xmgo", url.host == "player" else { return }
+                NotificationCenter.default.post(name: .xmgoOpenPlayer, object: nil)
+            }
+            .task {
+                try? await Task.sleep(for: .seconds(1.0))
+                withAnimation(.easeOut(duration: 0.35)) {
+                    showSplash = false
+                }
+            }
         }
     }
 }
