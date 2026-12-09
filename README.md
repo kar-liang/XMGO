@@ -564,6 +564,61 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
       正确、实体不露原文；纯图片文稿纵向加载显示；图文混排顺序
       与原文一致；超长文稿滚动流畅。
 
+## 当前进度（第八批：导航结构重组 + 删发现页 + 收藏功能整体下线，2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号平衡自检，**未编译
+> 验证**；真编译以下一批 CI 结果为准。
+
+按用户要求重组导航与功能面：
+
+1. **底栏三 Tab**：只留「首页」（house.fill）/「我的」
+   （person.crop.circle.fill）/「搜索」（role: .search），value 重排
+   为 0/1/2。原「发现」Tab 下线。
+2. **发现页代码删除**：`Sources/DiscoveryView.swift` 整文件删除
+   （含 DiscoveryView / ChannelAlbumsView / BrowseAlbumsView；删前
+   grep 确认无其他文件引用，仅 RootTabView 一处注释提及、已同步
+   更新）。服务层 `XmlyDiscovery.swift` 保留不动。
+3. **首页只剩推荐**：HomeView 删除频道条（channelBar）与频道内
+   tab 条（tabBar）及 selectedChannel/selectedTabId 状态；打开即
+   加载默认频道（channels().first）且 tabId 恒为 nil 的单一推荐
+   流，小说/相声/儿童等频道入口在 UI 上不再出现、不可切换。分区/
+   榜单标渲染、下拉刷新、右上角账号入口与登录 sheet 保留。
+4. **书架改名「我的」+ 分段重组**（LibraryView 整文件重写）：
+   navigationTitle 与未登录引导文案改「我的」口径；分段改为
+   订阅 / 历史 / 关注的主播 三个并行分段；原顶部「我关注的主播」
+   入口行删除，关注列表内嵌为第三分段（行渲染与分页逻辑自原
+   AnchorFollowingView 迁入），AnchorView.swift 中的
+   AnchorFollowingView 定义随之删除。未登录时三段统一走登录引导。
+5. **收藏功能整体下线（仅 UI）**：
+   - LibraryView：删除「收藏」分段及其 favTracks 状态、分页与
+     removeFavorite 逻辑；
+   - AlbumView：删除单集左滑「收藏」动作、favoriteIds 状态、
+     toggleFavorite 与 loadAccountState 中的收藏成员扫描；
+     TrackRowView 不再传 isFavorite；订阅按钮保留；
+   - PlayerView：删除「···」菜单中的收藏项、isFavorite /
+     favoriteCount 状态、favoriteMenuTitle 与 toggleFavorite；
+     loadEngagement 只再取点赞计数；**点赞保留不动**；播放页其他
+     逻辑与布局未动；
+   - 服务层 XmlyExperience 的 favorites / isFavorite / setFavorite
+     接口保留不动（UI 不再调用）；CommonViews 的
+     TrackRowView.isFavorite 参数保留（默认 false，无调用方传值）。
+
+待真机验证：
+
+- [ ] 底栏只剩三 Tab、「我的」Tab 图标与标题正确，搜索 Tab 行为
+      与之前一致；MiniPlayer accessory 不受 Tab 增减影响。
+- [ ] 首页打开直接是推荐流、无任何频道入口；下拉刷新与分区/
+      榜单标渲染正常。
+- [ ] 「我的」三段（订阅/历史/关注的主播）数据与分页正常；关注
+      分段点行进主播页；未登录引导文案为「我的」口径。
+- [ ] 专辑页左滑只剩「评论」、播放页「···」菜单只剩点赞（计数与
+      回滚正常），全 App 无收藏入口残留。
+
+已知遗留（未在本批处理）：PlayerView 空状态文案仍写「从首页、
+发现或书架选一集开始听。」，其中的「发现」「书架」已不存在——
+本批对 PlayerView 仅解禁删收藏，未顺手改文案，待后续批次或用户
+确认后修正。
+
 ## 下一批计划（第五批（下）：UI 主线接线，页面级）【已完成，见上】
 
 数据层已就位（XmlyClient + Experience/Discovery/History +
