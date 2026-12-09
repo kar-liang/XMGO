@@ -1,9 +1,12 @@
 import SwiftUI
 
-// MARK: - Home (batch 5b)
+// MARK: - Home (batch 5b, trimmed in batch 8)
 //
-// Channels bar (glass capsules) → home(pageId:tabId:) sections. The feed
-// is anonymous-friendly; the account button in the toolbar opens the
+// Recommendation-only feed: batch 8 removed the channels bar and the
+// per-channel tab bar per user request — the page always shows the
+// default (first) channel's home(pageId:) sections, with no channel
+// entry points （小说 / 相声 / 儿童 …) anywhere in the UI. The feed is
+// anonymous-friendly; the account button in the toolbar opens the
 // login sheet when logged out and the account page when logged in.
 
 struct HomeView: View {
@@ -11,8 +14,7 @@ struct HomeView: View {
     @EnvironmentObject private var accountStore: AccountStore
 
     @State private var channels: [HomeChannel] = []
-    @State private var selectedChannel: HomeChannel?
-    @State private var selectedTabId: Int?
+    @State private var defaultChannel: HomeChannel?
     @State private var content: HomeContent?
     @State private var isLoading = false
     @State private var errorText: String?
@@ -24,18 +26,6 @@ struct HomeView: View {
             Group {
                 if let content {
                     List {
-                        if channels.count > 1 {
-                            channelBar
-                                .listRowInsets(EdgeInsets())
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                        }
-                        if let tabs = content.tabs.nilIfEmpty {
-                            tabBar(tabs)
-                                .listRowInsets(EdgeInsets())
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                        }
                         ForEach(Array(content.sections.enumerated()), id: \.offset) { _, section in
                             Section {
                                 ForEach(section.albums, id: \.id) { album in
@@ -105,53 +95,14 @@ struct HomeView: View {
         }
     }
 
-    // MARK: bars
-
-    private var channelBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(channels, id: \.pageId) { channel in
-                    Button(channel.title) {
-                        guard selectedChannel?.pageId != channel.pageId else { return }
-                        selectedChannel = channel
-                        selectedTabId = nil
-                        Task { await loadContent() }
-                    }
-                    .buttonStyle(.glass)
-                    .tint(selectedChannel?.pageId == channel.pageId ? .accentColor : .secondary)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-        }
-    }
-
-    private func tabBar(_ tabs: [HomeTab]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(tabs, id: \.tabId) { tab in
-                    Button(tab.title) {
-                        guard selectedTabId != tab.tabId else { return }
-                        selectedTabId = tab.tabId
-                        Task { await loadContent() }
-                    }
-                    .buttonStyle(.glass)
-                    .tint(selectedTabId == tab.tabId ? .accentColor : .secondary)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
-        }
-    }
-
     // MARK: loading
 
     private func loadAll() async {
         if channels.isEmpty {
             do {
                 channels = try await services.experience().channels()
-                if selectedChannel == nil {
-                    selectedChannel = channels.first
+                if defaultChannel == nil {
+                    defaultChannel = channels.first
                 }
             } catch {
                 if content == nil { errorText = describe(error) }
@@ -162,11 +113,11 @@ struct HomeView: View {
     }
 
     private func loadContent(keepCurrent: Bool = false) async {
-        guard let channel = selectedChannel else { return }
+        guard let channel = defaultChannel else { return }
         if !keepCurrent { isLoading = content == nil }
         do {
             let loaded = try await services.experience().home(
-                pageId: channel.pageId, tabId: selectedTabId)
+                pageId: channel.pageId, tabId: nil)
             content = loaded
             errorText = nil
         } catch {
@@ -178,8 +129,4 @@ struct HomeView: View {
     private func describe(_ error: Error) -> String {
         (error as? XmlyException)?.message ?? error.localizedDescription
     }
-}
-
-private extension Array {
-    var nilIfEmpty: [Element]? { isEmpty ? nil : self }
 }
