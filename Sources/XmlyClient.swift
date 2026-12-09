@@ -1,0 +1,1289 @@
+import Foundation
+
+/// Network core ported from upstream `lib/api/xmly_client.dart`
+/// (juzinailao/XMGO @ 3a28338, AGPL-3.0-or-later), core subset only:
+///
+/// Ported:
+/// - `request` / `_attempt`: endpoint whitelist (subset below), request
+///   headers (Cookie when authenticated, `x-tk` = XmlyCrypto.freshTicket on
+///   signed requests, Lite UA on the album-overview endpoint), 2 MiB
+///   response cap, no redirect following, HTTP/API error mapping, and the
+///   read-only retry loop with rate-limit cooldowns and exponential backoff.
+/// - `search` / `searchAlbum`, `albumOverview` / `album` (catalogue paging
+///   including the sparse-page recursive resolution), `track()` (baseInfo
+///   signed+encrypted when logged in, anonymous `/mobile/track` otherwise),
+///   and a simplified `resolve()`.
+///
+/// Deliberately NOT ported (dropped with the free-quota system or deferred):
+/// - `_activity` / `queryQuota` / `debitSeconds` / `cachedPrepaidAudio`,
+///   the prepaid-lease URL disk cache (`attachUrlCache` and friends) and
+///   all quota branches inside `_resolveOnce`. Consequence: a paid track
+///   that is not yet authorized goes straight to the pay endpoint (the user
+///   holds a membership), instead of consulting a listening-time balance.
+/// - `withBalanceChange`, `withReadPolicy` zone machinery and
+///   `externallyRetried` (no callers in this subset; read retries are
+///   internal to `request`).
+/// - `fetchManuscript` (phase 2), library mutations (favourite/like/
+///   subscribe — phase 2), and the HttpLog diagnostics/fingerprint plumbing
+///   (paid-authorization failures surface the original error, without the
+///   diagnostic field dump).
+/// - The audiopay media probe inside `_resolvedAudio` (Range-request
+///   redirect chasing and audio-signature sniffing): resolved URLs are
+///   returned directly and the in-memory cache marks them verified on
+///   success. The cache is memory-only, keyed "trackId:quality", capped at
+///   512 entries, with expiry derived from URL query parameters exactly
+///   like upstream `_urlDeadline`.
+///
+/// Simplifications to be aware of:
+/// - No resolve lock: upstream serialised `resolve` with a Lock; callers
+///   here are expected to await resolves serially for now.
+/// - The client is not thread-safe beyond that; use one client per account
+///   context like upstream.
+///
+/// Credentials are injected through `CredentialsProvider`; this batch ships
+/// only the anonymous/static providers — Keychain-backed login arrives in
+/// the next batch.
+
+// MARK: - Credentials injection
+
+protocol CredentialsProvider {
+    func currentCredentials() -> Credentials?
+}
+
+/// No account: all requests run anonymously.
+struct AnonymousCredentialsProvider: CredentialsProvider {
+    func currentCredentials() -> Credentials? { nil }
+}
+
+/// Fixed credentials (tests / future Keychain provider shape).
+struct StaticCredentialsProvider: CredentialsProvider {
+    let credentials: Credentials
+    func currentCredentials() -> Credentials? { credentials }
+}
+
+// MARK: - Client
+
+final class XmlyClient {
+    static let mobile = "https://mobile.ximalaya.com"
+    static let cachedAlbumOrigin = "https://mobwsa.ximalaya.com"
+    static let searchOrigin = "https://www.ximalaya.com"
+    static let pcOrigin = "https://pc.ximalaya.com"
+    static let hotWordsOrigin = "https://search.ximalaya.com"
+    static let collector = "https://xdcs-collector.ximalaya.com"
+    static let welfare = "https://m.ximalaya.com"
+    static let paidOrigin = "https://mpaywsa.ximalaya.com"
+    static let albumTracksPath = "/mobile/v1/album/track/v2"
+    static let maxResponse = 2 * 1024 * 1024
+    static let qualities = ["m4a_128", "m4a_64", "mp3_64", "mp3_32", "m4a_24"]
+    static let maxUrlCacheEntries = 512
+
+    private let provider: CredentialsProvider
+    let quality: String
+    private let session: URLSession
+    private var expired = false
+    private var closed = false
+    private var cooldowns: [String: Date] = [:]
+    private var metadata: [String: Track] = [:]
+    private var metadataOrder: [String] = []
+    private var albums: [String: Album] = [:]
+    private var albumOrder: [String] = []
+    private var urls: [String: CachedAudio] = [:]
+    private var urlOrder: [String] = []
+
+    private final class CachedAudio {
+        let number: String
+        let quality: String
+        var uri: URL
+        var deadline: Date?
+        var verified: Bool
+        var track: Track?
+        init(number: String, quality: String, uri: URL, deadline: Date?,
+             verified: Bool = false, track: Track? = nil) {
+            self.number = number
+            self.quality = quality
+            self.uri = uri
+            self.deadline = deadline
+            self.verified = verified
+            self.track = track
+        }
+    }
+
+    private struct RetryableStatus: Error {}
+
+    private final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            // Upstream: followRedirects false, every status is inspected.
+            completionHandler(nil)
+        }
+    }
+
+    init(credentialsProvider: CredentialsProvider = AnonymousCredentialsProvider(),
+         quality: String = "auto") throws {
+        if quality != "auto" && !Self.qualities.contains(quality) {
+            throw XmlyException(code: "invalid_quality", message: "音质设置无效",
+                                definitive: true)
+        }
+        self.provider = credentialsProvider
+        self.quality = quality
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.timeoutIntervalForRequest = 25
+        configuration.timeoutIntervalForResource = 25
+        self.session = URLSession(configuration: configuration,
+                                  delegate: RedirectBlocker(), delegateQueue: nil)
+    }
+
+    var credentials: Credentials? { provider.currentCredentials() }
+
+    var identity: String { credentials?.identity ?? "anonymous" }
+    var cacheIdentity: String { credentials?.cacheIdentity ?? "anonymous" }
+    var accountAvailable: Bool { credentials != nil && !expired }
+
+    /// Upstream `context()` (throws login_required without an account).
+    func context() throws -> [String: String] {
+        let value = try requireAccount()
+        let tokenTail = value.token.split(separator: "&", omittingEmptySubsequences: false)
+            .dropFirst().joined(separator: "&")
+        return [
+            "uid": value.uid,
+            "token": tokenTail,
+            "device": "android",
+            "deviceId": value.deviceId,
+            "version": "3.4.10",
+            "channel": "and-f5",
+            "impl": "com.ximalaya.ting.lite",
+        ]
+    }
+
+    @discardableResult
+    func requireAccount() throws -> Credentials {
+        guard let credentials else {
+            throw XmlyException(code: "login_required",
+                                message: "请先导入极速版登录信息", definitive: true)
+        }
+        if expired {
+            throw XmlyException(code: "login_expired",
+                                message: "登录信息已失效，请重新登录", definitive: true)
+        }
+        return credentials
+    }
+
+    func close() {
+        if closed { return }
+        closed = true
+        session.invalidateAndCancel()
+        metadata.removeAll()
+        albums.removeAll()
+    }
+
+    // MARK: Endpoint whitelist (subset of upstream `_endpoint`)
+
+    private static func isPlaypage(_ method: String, _ origin: String, _ path: String) -> Bool {
+        method == "GET" && origin == mobile
+            && path.range(of: #"^/fmobile-track/fmobile/track/playpage/[1-9][0-9]{0,18}/ts-[0-9]+$"#,
+                          options: .regularExpression) != nil
+    }
+
+    private static func isAlbumOverview(_ method: String, _ origin: String, _ path: String) -> Bool {
+        method == "GET" && origin == mobile
+            && path.range(of: #"^/mobile-album/album/plant/grass/ts-[0-9]+$"#,
+                          options: .regularExpression) != nil
+    }
+
+    private static func isAlbumSearch(_ method: String, _ origin: String, _ path: String) -> Bool {
+        method == "POST" && origin == hotWordsOrigin && path == "/front-vertical"
+    }
+
+    private static func isPaidTrack(_ method: String, _ origin: String, _ path: String) -> Bool {
+        method == "GET" && origin == paidOrigin
+            && path.range(of: #"^/mobile/track/pay/[1-9][0-9]{0,18}/ts-[0-9]+$"#,
+                          options: .regularExpression) != nil
+    }
+
+    private static func endpointAllowed(_ method: String, _ origin: String, _ path: String) -> Bool {
+        if isPaidTrack(method, origin, path) { return true }
+        if origin == searchOrigin {
+            return method == "GET" && path == "/revision/search"
+        }
+        if origin == hotWordsOrigin {
+            return isAlbumSearch(method, origin, path)
+        }
+        guard origin == mobile else { return false }
+        if method == "POST" {
+            return path == "/fmobile-track/fmobile/track/v2/baseInfo"
+        }
+        guard method == "GET" else { return false }
+        if ["/mobile/v1/album/info", albumTracksPath].contains(path) { return true }
+        if isPlaypage(method, origin, path) || isAlbumOverview(method, origin, path) {
+            return true
+        }
+        return path.range(of: #"^/mobile/track/[1-9][0-9]{0,18}$"#,
+                          options: .regularExpression) != nil
+    }
+
+    // MARK: request / _attempt
+
+    /// Upstream `request`. `query` is an ordered pair list (Dart maps are
+    /// insertion-ordered); `data` is the POST body map.
+    func request(method rawMethod: String, origin: String, path: String,
+                 query: [(String, String)] = [], data: [String: JSONValue]? = nil,
+                 account: Bool = true, signed: Bool = false,
+                 form: Bool = false) async throws -> [String: JSONValue] {
+        if closed {
+            throw XmlyException(code: "client_closed", message: "连接已关闭",
+                                definitive: true)
+        }
+        let method = rawMethod.uppercased()
+        if !Self.endpointAllowed(method, origin, path)
+            || (account && origin == pcOrigin)
+            || (account && origin == hotWordsOrigin
+                && !Self.isAlbumSearch(method, origin, path))
+            || (account && origin == searchOrigin) {
+            // Upstream additionally rejects account-carrying requests to the
+            // web/pc/hotwords origins outside the account endpoints; in this
+            // subset the only web endpoint (search) is always called with
+            // account: false, and /revision/user/basic is not ported yet.
+            throw XmlyException(code: "invalid_endpoint",
+                                message: "请求地址不受支持", definitive: true)
+        }
+        if signed
+            && !((method == "POST" && origin == Self.mobile
+                  && path == "/fmobile-track/fmobile/track/v2/baseInfo")
+                 || Self.isPlaypage(method, origin, path)
+                 || Self.isAlbumOverview(method, origin, path)) {
+            throw XmlyException(code: "invalid_endpoint",
+                                message: "签名请求地址不受支持", definitive: true)
+        }
+        let authenticated = account && credentials != nil
+        if authenticated { _ = try requireAccount() }
+        if signed && !authenticated {
+            throw XmlyException(code: "login_required",
+                                message: "签名请求需要登录", definitive: true)
+        }
+        let readOnly = method == "GET"
+            || Self.isAlbumSearch(method, origin, path)
+            || (origin == Self.mobile && method == "POST"
+                && path == "/fmobile-track/fmobile/track/v2/baseInfo")
+
+        var failures = 0
+        var rateDelay: TimeInterval? = nil
+        while true {
+            if let until = cooldowns[origin], until > Date() {
+                let delay = until.timeIntervalSinceNow
+                if !readOnly {
+                    throw XmlyException(code: "rate_limited",
+                                        message: "请求过于频繁，请稍后重试",
+                                        retryAfter: delay)
+                }
+                try await sleep(delay)
+            }
+            do {
+                return try await attempt(method: method, origin: origin, path: path,
+                                         query: query, data: data,
+                                         authenticated: authenticated,
+                                         signed: signed, form: form)
+            } catch let status as RetryableStatus {
+                if !readOnly || failures >= 4 {
+                    throw XmlyException(
+                        code: readOnly ? "network" : "uncertain",
+                        message: readOnly ? "喜马拉雅服务暂时不可用" : "请求结果未知，请核对后重试")
+                }
+                failures += 1
+            } catch let error as XmlyException {
+                if !readOnly || error.code != "rate_limited" { throw error }
+                if failures >= 4 { throw error }
+                failures += 1
+                rateDelay = error.retryAfter ?? 0
+            } catch {
+                // Transport errors (URLError & friends) mirror the Dart
+                // DioException / IOException / TimeoutException branches.
+                if !readOnly || failures >= 4 {
+                    throw XmlyException(
+                        code: readOnly ? "network" : "uncertain",
+                        message: readOnly ? "请求失败或超时" : "请求结果未知，请核对后重试")
+                }
+                failures += 1
+            }
+            var delay = pow(2.0, Double(max(0, min(failures - 1, 4))))
+            if let until = cooldowns[origin] {
+                delay = max(delay, until.timeIntervalSinceNow)
+            }
+            if let rateDelay { delay = max(delay, rateDelay) }
+            rateDelay = nil
+            try await sleep(delay)
+        }
+    }
+
+    private func sleep(_ seconds: TimeInterval) async throws {
+        if seconds <= 0 { return }
+        try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    private func attempt(method: String, origin: String, path: String,
+                         query: [(String, String)], data: [String: JSONValue]?,
+                         authenticated: Bool, signed: Bool,
+                         form: Bool) async throws -> [String: JSONValue] {
+        guard var components = URLComponents(string: origin + path) else {
+            throw XmlyException(code: "invalid_endpoint",
+                                message: "请求地址不受支持", definitive: true)
+        }
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        }
+        guard let url = components.url else {
+            throw XmlyException(code: "invalid_endpoint",
+                                message: "请求地址不受支持", definitive: true)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if Self.isAlbumOverview(method, origin, path) {
+            request.setValue("ting_3.4.10.3(Android,30)", forHTTPHeaderField: "User-Agent")
+        }
+        if authenticated, let credentials {
+            request.setValue(credentials.cookie, forHTTPHeaderField: "Cookie")
+            if origin == Self.searchOrigin {
+                request.setValue(Self.searchOrigin, forHTTPHeaderField: "Origin")
+                request.setValue(Self.searchOrigin + "/", forHTTPHeaderField: "Referer")
+            }
+        }
+        if signed, let credentials {
+            let attributes = Self.isPlaypage(method, origin, path)
+                ? "b=lite&s=play&u=\(credentials.uid)" : nil
+            request.setValue(
+                XmlyCrypto.freshTicket(uid: credentials.uid,
+                                       deviceId: credentials.deviceId,
+                                       attributes: attributes),
+                forHTTPHeaderField: "x-tk")
+        }
+        if let data {
+            if form {
+                request.setValue("application/x-www-form-urlencoded",
+                                 forHTTPHeaderField: "Content-Type")
+                let body = data
+                    .map { "\(Self.encodeQueryComponent($0.key))=\(Self.encodeQueryComponent(xmlyText($0.value)))" }
+                    .joined(separator: "&")
+                request.httpBody = body.data(using: .utf8)
+            } else {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONEncoder().encode(JSONValue.object(data))
+            }
+        }
+
+        let (bytes, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw XmlyException(code: "network", message: "请求失败或超时")
+        }
+        let status = http.statusCode
+        if bytes.count > Self.maxResponse && status == 200 {
+            throw XmlyException(code: "response_too_large",
+                                message: "响应超过 \(Self.maxResponse / (1024 * 1024)) MiB 上限")
+        }
+        if status != 200 {
+            if status == 429 {
+                try rateLimit(origin: origin,
+                              delay: Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After")))
+            }
+            if status == 401 || (status == 403 && authenticated) {
+                if authenticated { expire() }
+                throw XmlyException(code: "login_expired",
+                                    message: "登录信息已失效，请重新登录",
+                                    definitive: true)
+            }
+            if (500...599).contains(status) { throw RetryableStatus() }
+            throw XmlyException(code: (400..<500).contains(status) ? "rejected" : "protocol",
+                                message: "接口返回 HTTP \(status)",
+                                definitive: (400..<500).contains(status))
+        }
+        let payload: [String: JSONValue]
+        do {
+            let decoded = try JSONDecoder().decode(JSONValue.self, from: bytes)
+            guard case .object(let map) = decoded else { throw XmlyException(code: "invalid_json", message: "接口返回无效 JSON") }
+            payload = map
+        } catch let error as XmlyException {
+            throw error
+        } catch {
+            throw XmlyException(code: "invalid_json", message: "接口返回无效 JSON")
+        }
+        let structuredAlbumSearch = Self.isAlbumSearch(method, origin, path)
+            && payload["response"]?.objectValue != nil
+        let codeValue = payload["ret"] ?? payload["status"]
+            ?? (structuredAlbumSearch ? .number(200) : .number(0))
+        let code = xmlyText(codeValue)
+        let successCode = (origin == Self.searchOrigin || origin == Self.pcOrigin
+                           || Self.isAlbumSearch(method, origin, path)) ? "200" : "0"
+        if code != successCode {
+            if code == "429" { try rateLimit(origin: origin, delay: 30) }
+            if code == "401" {
+                if authenticated { expire() }
+                throw XmlyException(code: "login_expired",
+                                    message: "登录信息已失效，请重新登录",
+                                    definitive: true)
+            }
+            if origin == Self.mobile && code == "924" {
+                throw XmlyException(code: "content_removed",
+                                    message: "该内容已下架", definitive: true)
+            }
+            if ["5", "403", "726"].contains(code) {
+                throw XmlyException(code: "permission_denied",
+                                    message: "未获得本次请求的完整权限，请检查账号、听时和版权限制",
+                                    definitive: true)
+            }
+            throw XmlyException(code: "rejected", message: "喜马拉雅拒绝了请求",
+                                definitive: true)
+        }
+        return payload
+    }
+
+    /// Dart's Uri.encodeQueryComponent equivalent (space -> `+`).
+    static func encodeQueryComponent(_ value: String) -> String {
+        XmlyCrypto.dartEncodeQueryComponent(value)
+    }
+
+    /// Dart's Uri.encodeComponent equivalent (space -> `%20`); used for the
+    /// searchAlbum `kw` field, which upstream pre-encodes.
+    static func encodeComponent(_ value: String) -> String {
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()".utf8)
+        var out = ""
+        for byte in value.utf8 {
+            if allowed.contains(byte) {
+                out.append(Character(UnicodeScalar(byte)))
+            } else {
+                out += String(format: "%%%02X", byte)
+            }
+        }
+        return out
+    }
+
+    static func retryAfter(_ value: String?) -> TimeInterval {
+        let text = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !text.isEmpty {
+            if text.allSatisfy({ $0.isNumber && $0.isASCII }),
+               let seconds = TimeInterval(text) {
+                return seconds
+            }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "GMT")
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            if let date = formatter.date(from: text) {
+                return max(0, date.timeIntervalSinceNow)
+            }
+        }
+        return 30
+    }
+
+    private func rateLimit(origin: String, delay: TimeInterval) throws -> Never {
+        cooldowns[origin] = Date().addingTimeInterval(delay)
+        let seconds = Int(delay) + (delay.truncatingRemainder(dividingBy: 1) == 0 ? 0 : 1)
+        throw XmlyException(code: "rate_limited",
+                            message: "请求过于频繁，请在 \(seconds) 秒后重试",
+                            retryAfter: delay, definitive: true)
+    }
+
+    private func expire() {
+        if closed { return }
+        expired = true
+        urls.removeAll()
+        urlOrder.removeAll()
+    }
+
+    // MARK: Paging helpers
+
+    static func paging(page: Int, pageSize: Int, maxPageSize: Int = 50) throws {
+        if page < 1 || page > xmlyMaxPage || pageSize < 1 || pageSize > maxPageSize {
+            throw XmlyException(code: "invalid_page",
+                                message: "页码范围为 1..\(xmlyMaxPage)，每页 1..\(maxPageSize)",
+                                definitive: true)
+        }
+    }
+
+    static func total(_ value: JSONValue?) throws -> Int {
+        guard case .number(let number)? = value, number.isFinite, number >= 0,
+              number == number.rounded()
+        else {
+            throw XmlyException(code: "invalid_page", message: "服务端分页总数无效")
+        }
+        return Int(number)
+    }
+
+    private func remember(_ track: Track) {
+        if metadata[track.number] == nil { metadataOrder.append(track.number) }
+        metadata[track.number] = track
+        while metadata.count > 512 {
+            metadata.removeValue(forKey: metadataOrder.removeFirst())
+        }
+    }
+
+    private func rememberAlbum(_ album: Album) {
+        if albums[album.id] == nil { albumOrder.append(album.id) }
+        albums[album.id] = album
+        while albums.count > 512 {
+            albums.removeValue(forKey: albumOrder.removeFirst())
+        }
+    }
+
+    // MARK: search
+
+    func search(query rawQuery: String, kind: String = "track",
+                page: Int = 1, pageSize: Int = 20) async throws -> SearchPage {
+        if rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || rawQuery.count > 200
+            || !["all", "track", "album", "user"].contains(kind) {
+            throw XmlyException(code: "invalid_search",
+                                message: "请输入 1..200 字的关键词", definitive: true)
+        }
+        try Self.paging(page: page, pageSize: pageSize)
+        let response = try await request(
+            method: "GET", origin: Self.searchOrigin, path: "/revision/search",
+            query: [
+                ("kw", rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)),
+                ("core", kind),
+                ("page", String(page)),
+                ("rows", String(pageSize)),
+                ("device", "iPhone"),
+                ("condition", "relation"),
+                ("spellchecker", "true"),
+            ],
+            account: false, signed: false)
+        let result = xmlyMap(xmlyMap(response["data"])["result"])
+        var tracks: [Track] = []
+        var albumResults: [Album] = []
+        var anchors: [AnchorSearchResult] = []
+        var totals: [String: Int] = [:]
+        let sections = kind == "all" ? ["album", "track", "user"] : [kind]
+        for section in sections {
+            let values = xmlyMap(result[kind == "all" ? section : "response"])
+            guard let docs = values["docs"]?.arrayValue else {
+                throw XmlyException(code: "invalid_catalogue", message: "搜索结果无效")
+            }
+            totals[section] = try Self.total(values["numFound"] ?? .number(0))
+            var known = Set<String>()
+            for raw in docs.prefix(pageSize) {
+                guard case .object(let map) = raw else {
+                    throw XmlyException(code: "invalid_catalogue", message: "搜索结果无效")
+                }
+                if section == "album" {
+                    let item = try Album(fromApi: map)
+                    if !known.insert(item.id).inserted { continue }
+                    albumResults.append(item)
+                    rememberAlbum(item)
+                } else if section == "user" {
+                    let item = try AnchorSearchResult(fromApi: map)
+                    if known.insert(item.uid).inserted { anchors.append(item) }
+                } else {
+                    let item = try Track(fromApi: map)
+                    if !known.insert(item.id).inserted { continue }
+                    tracks.append(item)
+                    remember(item)
+                }
+            }
+        }
+        return SearchPage(tracks: tracks, albums: albumResults, anchors: anchors,
+                          totals: totals, page: page, pageSize: pageSize,
+                          total: totals.values.reduce(0, +), kind: kind)
+    }
+
+    /// Upstream `searchAlbum` (in-album track search via search origin).
+    func searchAlbum(albumId: String, query rawQuery: String,
+                     page: Int = 1, pageSize: Int = 10) async throws -> SearchPage {
+        let number = try xmlyIdentifier(albumId)
+        if rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || rawQuery.count > 200 {
+            throw XmlyException(code: "invalid_search",
+                                message: "请输入 1..200 字的关键词", definitive: true)
+        }
+        try Self.paging(page: page, pageSize: pageSize)
+        let response = try await request(
+            method: "POST", origin: Self.hotWordsOrigin, path: "/front-vertical",
+            data: [
+                "core": .string("track"),
+                "condition": .string("relation"),
+                "paidFilter": .string("false"),
+                "recall": .string("title"),
+                "page": .string(String(page)),
+                "rows": .string(String(pageSize)),
+                "fq": .string("albumId:\(number)"),
+                "kw": .string(Self.encodeComponent(rawQuery)),
+                "device": .string("android"),
+            ])
+        guard let result = response["response"]?.objectValue else {
+            throw XmlyException(code: "invalid_search", message: "专辑搜索结果无效")
+        }
+        let total = try Self.total(result["numFound"])
+        let totalPages = try Self.total(result["totalPage"])
+        let offset = (page - 1) * pageSize
+        let docs = result["docs"]?.arrayValue
+        guard try Self.total(result["start"]) == offset,
+              let docs, docs.count <= pageSize
+        else {
+            throw XmlyException(code: "invalid_search", message: "专辑搜索分页无效")
+        }
+        var tracks: [Track] = []
+        var identifiers = Set<String>()
+        for raw in docs {
+            guard case .object(let map) = raw else {
+                throw XmlyException(code: "invalid_search", message: "专辑搜索声音无效")
+            }
+            for key in ["album_id", "albumId"] {
+                if let value = map[key], !value.isNull,
+                   try xmlyIdentifier(xmlyText(value)) != number {
+                    throw XmlyException(code: "id_mismatch", message: "搜索结果包含其他专辑的声音")
+                }
+            }
+            let track = try Track(fromApi: map)
+            if track.albumId != number {
+                throw XmlyException(code: "id_mismatch", message: "搜索结果缺少匹配的专辑信息")
+            }
+            if !identifiers.insert(track.id).inserted {
+                throw XmlyException(code: "duplicate_page", message: "专辑搜索声音重复，请刷新重试")
+            }
+            tracks.append(track)
+        }
+        for track in tracks { remember(track) }
+        return SearchPage(tracks: tracks, totals: ["track": total], page: page,
+                          pageSize: pageSize, total: total, totalPages: totalPages,
+                          kind: "track")
+    }
+
+    // MARK: albumOverview / album
+
+    /// Upstream `albumOverview`: account-private overview map; requires an
+    /// account and a signed request. Returns the raw `data` map like Dart.
+    func albumOverview(albumId: String) async throws -> [String: JSONValue] {
+        let number = try xmlyIdentifier(albumId)
+        _ = try requireAccount()
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let response = try await request(
+            method: "GET", origin: Self.mobile,
+            path: "/mobile-album/album/plant/grass/ts-\(stamp)",
+            query: [
+                ("albumId", number),
+                ("device", "android"),
+                ("identity", "podcast"),
+                ("isAsc", "true"),
+                ("isVideoAsc", "true"),
+                ("pageSize", "50"),
+                ("supportWebp", "true"),
+            ],
+            account: true, signed: true)
+        guard let data = response["data"]?.objectValue else {
+            throw XmlyException(code: "invalid_album", message: "专辑概览无效")
+        }
+        let base = xmlyMap(xmlyMap(data["album"])["baseAlbum"])
+        if try xmlyIdentifier(xmlyText(base["albumId"] ?? .string(""))) != number {
+            throw XmlyException(code: "id_mismatch", message: "专辑概览不匹配")
+        }
+        if let tabs = data["tabs"], !tabs.isNull {
+            guard case .array(let list) = tabs else {
+                throw XmlyException(code: "invalid_album", message: "专辑概览标签无效")
+            }
+            for raw in list {
+                guard case .object(let tab) = raw else {
+                    throw XmlyException(code: "invalid_album", message: "专辑概览标签无效")
+                }
+                let autoTrack = xmlyMap(tab["data"])["autoTrack"]
+                if autoTrack == nil || autoTrack!.isNull { continue }
+                guard let auto = autoTrack?.objectValue else {
+                    throw XmlyException(code: "invalid_album", message: "专辑续播信息无效")
+                }
+                _ = try xmlyIdentifier(xmlyText(auto["playTrackId"] ?? .string("")))
+            }
+        }
+        return data
+    }
+
+    private func albumDefaultDescending(_ number: String) async throws -> Bool {
+        if let cached = albums[number]?.raw["isRecordDesc"],
+           case .bool(let flag) = cached {
+            return flag
+        }
+        var info = try await request(
+            method: "GET", origin: Self.mobile, path: "/mobile/v1/album/info",
+            query: [("albumId", number), ("device", "android")],
+            account: false)
+        info["isRecordDesc"] = .bool(info["isRecordDesc"] == .bool(true))
+        let album = try Album(fromApi: info)
+        if album.id != number {
+            throw XmlyException(code: "id_mismatch", message: "专辑信息不匹配")
+        }
+        rememberAlbum(album)
+        return info["isRecordDesc"] == .bool(true)
+    }
+
+    func album(albumId: String, page: Int = 1, pageSize: Int = xmlyAlbumPageSize,
+               ascending: Bool = true) async throws -> AlbumPage {
+        let number = try xmlyIdentifier(albumId)
+        try Self.paging(page: page, pageSize: pageSize, maxPageSize: xmlyAlbumPageSize)
+        let defaultDescending = try await albumDefaultDescending(number)
+        let query: [(String, String)] = [
+            ("albumId", number),
+            ("pageId", String(page)),
+            ("pageSize", String(pageSize)),
+            ("isAsc", (ascending != defaultDescending) ? "true" : "false"),
+            ("device", "android"),
+        ]
+        var authenticated = accountAvailable
+        var response: [String: JSONValue]
+        do {
+            response = try await request(method: "GET", origin: Self.mobile,
+                                         path: Self.albumTracksPath,
+                                         query: query, account: authenticated)
+        } catch let error as XmlyException {
+            // Expiry still allows public listening; permission/risk failures do not.
+            if error.code != "login_expired" { throw error }
+            authenticated = false
+            response = try await request(method: "GET", origin: Self.mobile,
+                                         path: Self.albumTracksPath,
+                                         query: query, account: false)
+        }
+        return try await readAlbumPage(response, number: number, page: page,
+                                       pageSize: pageSize, ascending: ascending,
+                                       query: query, authenticated: authenticated)
+    }
+
+    private func albumPageData(_ response: [String: JSONValue], number: String,
+                               page: Int, pageSize: Int) throws -> [String: JSONValue] {
+        guard let data = response["data"]?.objectValue else {
+            throw XmlyException(code: "invalid_catalogue", message: "专辑列表无效")
+        }
+        let total = try Self.total(data["totalCount"])
+        let expectedMaxPage = total > 0 ? (total + pageSize - 1) / pageSize : 0
+        guard try Self.total(data["pageId"]) == page,
+              try Self.total(data["pageSize"]) == pageSize,
+              total > 0 ? try Self.total(data["maxPageId"]) == expectedMaxPage
+                        : try Self.total(data["maxPageId"]) <= 1
+        else {
+            throw XmlyException(code: "invalid_catalogue", message: "专辑分页无效")
+        }
+        guard let list = data["list"]?.arrayValue,
+              list.count <= pageSize,
+              list.count <= max(0, min(total - (page - 1) * pageSize, pageSize))
+        else {
+            throw XmlyException(code: "invalid_catalogue", message: "专辑列表无效")
+        }
+        for source in [xmlyMap(response["album"]), data] {
+            for key in ["albumId", "id"] {
+                if let value = source[key], !value.isNull,
+                   try xmlyIdentifier(xmlyText(value)) != number {
+                    throw XmlyException(code: "id_mismatch", message: "专辑信息不匹配")
+                }
+            }
+        }
+        var identifiers = Set<String>()
+        for raw in list {
+            guard case .object(let row) = raw else {
+                throw XmlyException(code: "invalid_catalogue", message: "专辑声音信息无效")
+            }
+            for key in ["albumId", "album_id"] {
+                if let value = row[key], !value.isNull,
+                   try xmlyIdentifier(xmlyText(value)) != number {
+                    throw XmlyException(code: "id_mismatch", message: "专辑包含其他专辑的声音")
+                }
+            }
+            let id = try xmlyIdentifier(xmlyText(row["trackId"] ?? row["id"] ?? .string("")))
+            if !identifiers.insert(id).inserted {
+                throw XmlyException(code: "duplicate_page", message: "专辑声音重复，请刷新重试")
+            }
+        }
+        return data
+    }
+
+    private func resolveAlbumPage(_ data: [String: JSONValue], number: String,
+                                  page: Int, pageSize: Int, ascending: Bool,
+                                  query: [(String, String)],
+                                  authenticated: Bool) async throws -> [JSONValue] {
+        let total = try Self.total(data["totalCount"])
+        let first = (page - 1) * pageSize + 1
+        let last = min(page * pageSize, total)
+        guard let values = data["list"]?.arrayValue else { return [] }
+        if values.count == max(0, last - first + 1) {
+            return values.enumerated().map { index, raw in
+                var row = xmlyMap(raw)
+                row["officialPosition"] = .number(Double(ascending
+                    ? first + index
+                    : total - first - index + 1))
+                return .object(row)
+            }
+        }
+        if pageSize == 1 { return [] }
+        var childSize = pageSize / 2
+        while pageSize % childSize != 0 { childSize -= 1 }
+        var resolved: [JSONValue] = []
+        var offset = first
+        while offset <= last {
+            let childPage = (offset - 1) / childSize + 1
+            var childQuery = query
+            childQuery = childQuery.map {
+                $0.0 == "pageId" ? ("pageId", String(childPage))
+                    : $0.0 == "pageSize" ? ("pageSize", String(childSize)) : $0
+            }
+            let response = try await request(method: "GET", origin: Self.mobile,
+                                             path: Self.albumTracksPath,
+                                             query: childQuery, account: authenticated)
+            let child = try albumPageData(response, number: number,
+                                          page: childPage, pageSize: childSize)
+            if try Self.total(child["totalCount"]) != total {
+                throw XmlyException(code: "catalogue_changed", message: "专辑总数已变化，请刷新重试")
+            }
+            let rows = try await resolveAlbumPage(child, number: number,
+                                                  page: childPage, pageSize: childSize,
+                                                  ascending: ascending, query: query,
+                                                  authenticated: authenticated)
+            for row in rows {
+                if resolved.count >= values.count {
+                    throw XmlyException(code: "catalogue_changed", message: "专辑声音顺序已变化，请刷新重试")
+                }
+                let original = xmlyMap(values[resolved.count])
+                if xmlyText(row["trackId"] ?? row["id"] ?? .string(""))
+                    != xmlyText(original["trackId"] ?? original["id"] ?? .string("")) {
+                    throw XmlyException(code: "catalogue_changed", message: "专辑声音顺序已变化，请刷新重试")
+                }
+                resolved.append(row)
+            }
+            offset += childSize
+        }
+        if resolved.count != values.count {
+            throw XmlyException(code: "catalogue_changed", message: "专辑声音列表已变化，请刷新重试")
+        }
+        return resolved
+    }
+
+    private func readAlbumPage(_ response: [String: JSONValue], number: String,
+                               page: Int, pageSize: Int, ascending: Bool,
+                               query: [(String, String)],
+                               authenticated: Bool) async throws -> AlbumPage {
+        var data = try albumPageData(response, number: number, page: page, pageSize: pageSize)
+        let total = try Self.total(data["totalCount"])
+        guard let initialList = data["list"]?.arrayValue else {
+            throw XmlyException(code: "invalid_catalogue", message: "专辑列表无效")
+        }
+        let sparse = initialList.count != max(0, min(total - (page - 1) * pageSize, pageSize))
+        if sparse {
+            data["list"] = .array(try await resolveAlbumPage(
+                data, number: number, page: page, pageSize: pageSize,
+                ascending: ascending, query: query, authenticated: authenticated))
+        }
+        guard let list = data["list"]?.arrayValue else {
+            throw XmlyException(code: "invalid_catalogue", message: "专辑列表无效")
+        }
+        var merged: [String: JSONValue] = albums[number]?.raw ?? [:]
+        for (key, value) in xmlyMap(response["album"]) { merged[key] = value }
+        merged["albumId"] = .string(number)
+        merged["tracks"] = .number(Double(total))
+        merged["totalCount"] = .number(Double(total))
+        merged["total"] = .number(Double(total))
+        var album = try Album(fromApi: merged)
+        if album.title.isEmpty, let firstRaw = list.first {
+            let first = xmlyMap(firstRaw)
+            if let title = (first["albumTitle"] ?? first["album_title"])?.stringValue,
+               !title.isEmpty {
+                var withTitle = album.raw
+                withTitle["title"] = .string(title)
+                album = try Album(fromApi: withTitle)
+            }
+        }
+        if album.title.isEmpty, albums[number] == nil, let firstRaw = list.first {
+            let first = xmlyMap(firstRaw)
+            let firstId = try xmlyIdentifier(xmlyText(first["trackId"] ?? first["id"] ?? .string("")))
+            let info = try await trackInfo(firstId)
+            try Self.matchingId(info, number: firstId)
+            let firstTrack = try Track(fromApi: info)
+            if !firstTrack.albumId.isEmpty && firstTrack.albumId != number {
+                throw XmlyException(code: "id_mismatch", message: "专辑与声音信息不匹配")
+            }
+            var raw = album.raw
+            raw["title"] = .string(firstTrack.album)
+            raw["nickname"] = .string(album.artist.isEmpty ? firstTrack.artist : album.artist)
+            if let cover = (album.coverUrl ?? firstTrack.coverUrl)?.absoluteString {
+                raw["cover_url"] = .string(cover)
+            }
+            album = try Album(id: number, title: firstTrack.album,
+                              artist: album.artist.isEmpty ? firstTrack.artist : album.artist,
+                              intro: album.intro,
+                              coverUrl: album.coverUrl ?? firstTrack.coverUrl,
+                              total: total, raw: raw)
+        }
+        var tracks: [Track] = []
+        for raw in list {
+            let row = xmlyMap(raw)
+            let offset = (page - 1) * pageSize + tracks.count + 1
+            let position = sparse
+                ? xmlyPositive(row["officialPosition"])
+                : (ascending ? offset : total - offset + 1)
+            guard let position else {
+                throw XmlyException(code: "invalid_catalogue", message: "专辑声音缺少已验证的序号")
+            }
+            var withTotal = row
+            if total > 0 { withTotal["totalCount"] = .number(Double(total)) }
+            tracks.append(try Track(fromApi: withTotal, album: album, position: position))
+        }
+        rememberAlbum(album)
+        for track in tracks { remember(track) }
+        return AlbumPage(album: album, tracks: tracks, page: page,
+                         pageSize: pageSize, total: total, ascending: ascending)
+    }
+
+    // MARK: track() / _info
+
+    /// Upstream `_info` without the quota-reward variant: signed+encrypted
+    /// baseInfo when an account is available (falling back to the anonymous
+    /// endpoint on login expiry), anonymous `/mobile/track` otherwise.
+    private func trackInfo(_ number: String) async throws -> [String: JSONValue] {
+        if accountAvailable {
+            let paramsJSON = "{\"device\":\"android\",\"trackId\":\"\(number)\"}"
+            let result: [String: JSONValue]
+            do {
+                result = try await request(
+                    method: "POST", origin: Self.mobile,
+                    path: "/fmobile-track/fmobile/track/v2/baseInfo",
+                    data: ["data": .string(try XmlyCrypto.encryptJSON(paramsJSON, key: XmlyCrypto.playKey))],
+                    signed: true)
+            } catch let error as XmlyException {
+                if error.code != "login_expired" { throw error }
+                return try await request(
+                    method: "GET", origin: Self.mobile, path: "/mobile/track/\(number)",
+                    query: [("device", "android")], account: false)
+            }
+            do {
+                guard let encrypted = result["data"]?.stringValue else {
+                    throw XmlyException(code: "invalid_authorization", message: "授权声音信息无效")
+                }
+                let plain = try XmlyCrypto.decrypt(encrypted, key: XmlyCrypto.playKey)
+                guard let data = plain.data(using: .utf8),
+                      let decoded = try? JSONDecoder().decode(JSONValue.self, from: data)
+                else {
+                    throw XmlyException(code: "invalid_authorization", message: "授权声音信息无效")
+                }
+                var info = xmlyMap(decoded)["trackInfo"]
+                if let text = info?.stringValue,
+                   let inner = text.data(using: .utf8),
+                   let redecoded = try? JSONDecoder().decode(JSONValue.self, from: inner) {
+                    info = redecoded
+                }
+                guard let map = info?.objectValue else {
+                    throw XmlyException(code: "invalid_authorization", message: "授权声音信息无效")
+                }
+                return map
+            } catch let error as XmlyException {
+                throw error
+            } catch {
+                throw XmlyException(code: "invalid_authorization", message: "授权声音信息无效")
+            }
+        }
+        return try await request(
+            method: "GET", origin: Self.mobile, path: "/mobile/track/\(number)",
+            query: [("device", "android")], account: false)
+    }
+
+    static func matchingId(_ info: [String: JSONValue], number: String) throws {
+        if xmlyText(info["trackId"] ?? info["id"] ?? .string("")) != number {
+            throw XmlyException(code: "id_mismatch", message: "返回的声音 ID 不匹配")
+        }
+    }
+
+    private func withCatalogueMetadata(_ value: Track) -> Track {
+        let previous = metadata[value.number]
+        let sameAlbum = !value.albumId.isEmpty && previous?.albumId == value.albumId
+        let total = xmlyPositive(value.raw["totalCount"])
+            ?? (sameAlbum ? xmlyPositive(previous?.raw["totalCount"]) : nil)
+        let position = value.officialPosition
+            ?? (sameAlbum ? previous?.officialPosition : nil)
+        var raw = value.raw
+        if let total { raw["totalCount"] = .number(Double(total)) }
+        if let position { raw["officialPosition"] = .number(Double(position)) }
+        // Rebuild through the persisted shape like upstream (Track.fromJson
+        // over toJson), which re-applies _publicRaw to the merged raw map.
+        return (try? Track(id: value.id, title: value.title, artist: value.artist,
+                           album: value.album, albumId: value.albumId,
+                           duration: value.duration,
+                           orderNo: position ?? value.orderNo,
+                           episode: value.episode, isPaid: value.isPaid,
+                           isAuthorized: value.isAuthorized,
+                           coverUrl: value.coverUrl, intro: value.intro,
+                           raw: raw)) ?? value
+    }
+
+    func track(trackId: String, force: Bool = false) async throws -> Track {
+        let number = try xmlyIdentifier(trackId)
+        if !force, let cached = metadata[number] { return cached }
+        let info = try await trackInfo(number)
+        try Self.matchingId(info, number: number)
+        let value = withCatalogueMetadata(try Track(fromApi: info))
+        remember(value)
+        return value
+    }
+
+    // MARK: mediaUri / paidAudio
+
+    /// Upstream `mediaUri`: only xmcdn hosts (forced https:443) and the
+    /// official mobile redirect path are accepted as media sources.
+    static func mediaUri(_ value: String) throws -> URL {
+        if value.count > 16384
+            || value.range(of: "[\\x00-\\x1f]", options: .regularExpression) != nil {
+            throw XmlyException(code: "invalid_media", message: "音频地址无效")
+        }
+        guard var components = URLComponents(string: value),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              components.user == nil, components.password == nil,
+              components.fragment == nil,
+              components.port == nil || components.port == 80 || components.port == 443,
+              let host = components.host?.lowercased()
+        else {
+            throw XmlyException(code: "invalid_media", message: "不受支持的音频来源",
+                                definitive: true)
+        }
+        if host == "xmcdn.com" || host.hasSuffix(".xmcdn.com") {
+            components.scheme = "https"
+            components.port = 443
+            if let url = components.url { return url }
+        }
+        if host == "mobile.ximalaya.com", components.query == nil,
+           components.path.range(of: #"^/mobile/redirect/free/play/[1-9][0-9]{0,18}(?:/[01])?$"#,
+                                 options: .regularExpression) != nil {
+            components.scheme = "https"
+            components.port = 443
+            if let url = components.url { return url }
+        }
+        throw XmlyException(code: "invalid_media", message: "不受支持的音频来源",
+                            definitive: true)
+    }
+
+    /// Upstream `paidAudio`: validates a pay-endpoint payload end to end and
+    /// returns the reconstructed paid-media URL and its implied quality.
+    static func paidAudio(metadata: [String: JSONValue], trackId: String,
+                          albumId: String, uid: String) throws -> (uri: URL, quality: String) {
+        if xmlyText(metadata["ret"] ?? .string("")) != "0" {
+            throw XmlyException(code: "permission_denied",
+                                message: "未获得付费声音的完整权限", definitive: true)
+        }
+        try matchingId(metadata, number: xmlyIdentifier(trackId))
+        if xmlyText(metadata["albumId"] ?? .string("")) != (try xmlyIdentifier(albumId)) {
+            throw XmlyException(code: "id_mismatch", message: "返回的专辑 ID 不匹配")
+        }
+        if metadata["isAuthorized"] != .bool(true) {
+            throw XmlyException(code: "permission_denied",
+                                message: "未获得付费声音的完整权限", definitive: true)
+        }
+        if metadata["isPreview"] == .bool(true) || metadata["isTrial"] == .bool(true) {
+            throw XmlyException(code: "preview_only",
+                                message: "仅获得试听音频，不能下载完整声音", definitive: true)
+        }
+        guard let fileId = metadata["fileId"]?.stringValue,
+              let ep = metadata["ep"]?.stringValue,
+              let domain = metadata["domain"]?.stringValue,
+              let version = metadata["apiVersion"]?.stringValue,
+              let duration = metadata["duration"]?.doubleValue
+        else {
+            throw XmlyError.invalidPaidMedia
+        }
+        let url = try XmlyCrypto.paidMediaUrl(
+            XmlyCrypto.PaidMediaMetadata(fileId: fileId, ep: ep, domain: domain,
+                                         apiVersion: version, duration: Int(duration)),
+            uid: uid)
+        let uri = try mediaUri(url)
+        if uri.path.lowercased().contains("_preview_") {
+            throw XmlyException(code: "preview_only",
+                                message: "仅获得试听音频，不能下载完整声音", definitive: true)
+        }
+        return (uri, uri.path.hasSuffix(".m4a") ? "m4a_64" : "mp3_64")
+    }
+
+    // MARK: resolve (simplified)
+
+    static func urlDeadline(_ uri: URL, initial: Date? = nil) -> Date? {
+        var deadline = initial
+        guard let components = URLComponents(url: uri, resolvingAgainstBaseURL: false),
+              let items = components.queryItems else { return deadline }
+        for item in items {
+            if !["expires", "expire", "expiration", "deadline", "e"]
+                .contains(item.name.lowercased()) { continue }
+            guard let raw = item.value, var expires = Double(raw), expires.isFinite
+            else { continue }
+            if expires > 1_000_000_000_000 { expires /= 1000 }
+            if expires > 1_000_000_000 {
+                let expiry = Date(timeIntervalSince1970: expires - 5)
+                if deadline == nil || expiry < deadline! { deadline = expiry }
+            }
+        }
+        return deadline
+    }
+
+    private func urlKey(_ number: String, _ quality: String) -> String {
+        "\(number):\(quality)"
+    }
+
+    private func storeUrl(_ entry: CachedAudio) {
+        let key = urlKey(entry.number, entry.quality)
+        if urls[key] == nil { urlOrder.append(key) }
+        urls[key] = entry
+        while urls.count > Self.maxUrlCacheEntries {
+            urls.removeValue(forKey: urlOrder.removeFirst())
+        }
+    }
+
+    /// Simplified upstream `resolve`: direct play URLs first (playUrl64/32,
+    /// then the encrypted playUrlList when logged in), paid endpoint as the
+    /// fallback. No quota consultation (see file header).
+    func resolve(trackId: String, force: Bool = false, preferCached: Bool = false,
+                 quality requestedQuality: String? = nil) async throws -> ResolvedAudio {
+        if closed {
+            throw XmlyException(code: "client_closed", message: "连接已关闭",
+                                definitive: true)
+        }
+        let wanted = requestedQuality ?? quality
+        if wanted != "auto" && !Self.qualities.contains(wanted) {
+            throw XmlyException(code: "invalid_quality", message: "音质设置无效",
+                                definitive: true)
+        }
+        let number = try xmlyIdentifier(trackId)
+        if force {
+            for key in urlOrder.filter({ urls[$0]?.number == number
+                                          && (wanted == "auto" || urls[$0]?.quality == wanted) }) {
+                urls.removeValue(forKey: key)
+            }
+            urlOrder.removeAll { urls[$0] == nil }
+        }
+        if preferCached && !force && !expired {
+            for candidate in wanted == "auto" ? Self.qualities : [wanted] {
+                guard let entry = urls[urlKey(number, candidate)],
+                      entry.verified, let cachedTrack = entry.track,
+                      entry.deadline == nil || entry.deadline! > Date()
+                else { continue }
+                if credentials == nil && entry.track?.isPaid == true
+                    && entry.track?.isAuthorized != true { continue }
+                remember(cachedTrack)
+                return makeResolvedAudio(entry: entry, track: cachedTrack)
+            }
+        }
+        var info = try await trackInfo(number)
+        try Self.matchingId(info, number: number)
+        // Upstream re-fetches baseInfo with a quota reward at this point when
+        // the track is paid and unauthorized; dropped with the quota system —
+        // membership authorization is expected to be present already, and
+        // the pay endpoint below is the remaining fallback.
+        if info["isPreview"] == .bool(true) || info["isTrial"] == .bool(true) {
+            throw XmlyException(code: "preview_only",
+                                message: "仅获得试听音频，不能下载完整声音",
+                                definitive: true)
+        }
+        let track = withCatalogueMetadata(try Track(fromApi: info))
+        var candidates: [(String, URL)] = []
+        var seen = Set<String>()
+        func add(_ type: String, _ value: JSONValue?, encrypted: Bool = false) throws {
+            guard let raw = value?.stringValue, !raw.isEmpty, !seen.contains(type)
+            else { return }
+            let decoded = encrypted && !raw.hasPrefix("https://") && !raw.hasPrefix("http://")
+                ? try XmlyCrypto.decrypt(raw, key: XmlyCrypto.playKey) : raw
+            seen.insert(type)
+            candidates.append((type, try Self.mediaUri(decoded)))
+        }
+        let authorized = track.isPaid == false || track.isAuthorized == true
+        if authorized {
+            try add("mp3_64", info["playUrl64"])
+            try add("mp3_32", info["playUrl32"])
+        }
+        if authorized && credentials != nil {
+            var urlsValue = info["playUrlList"]
+            if let text = urlsValue?.stringValue,
+               let data = text.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                urlsValue = decoded
+            }
+            if let value = urlsValue, !value.isNull {
+                guard case .array(let list) = value else {
+                    throw XmlyException(code: "invalid_media", message: "音频列表格式无效")
+                }
+                for item in list {
+                    guard let entry = item.objectValue,
+                          let type = entry["type"]?.stringValue,
+                          Self.qualities.contains(type.lowercased())
+                    else { continue }
+                    try add(type.lowercased(), entry["url"], encrypted: true)
+                }
+            }
+        }
+        if candidates.isEmpty && accountAvailable
+            && (info["isPaid"] ?? info["is_paid"]) != .bool(false) {
+            let stamp = Int(Date().timeIntervalSince1970 * 1000)
+            let metadata = try await request(
+                method: "GET", origin: Self.paidOrigin,
+                path: "/mobile/track/pay/\(number)/ts-\(stamp)",
+                query: [("device", "android")])
+            let paid = try Self.paidAudio(metadata: metadata, trackId: number,
+                                          albumId: track.albumId,
+                                          uid: requireAccount().uid)
+            if !seen.contains(paid.quality) {
+                candidates.append((paid.quality, paid.uri))
+            }
+        }
+        if candidates.isEmpty {
+            throw XmlyException(code: "permission_denied",
+                                message: "当前没有获得完整音频地址，请检查听时与版权权限",
+                                definitive: true)
+        }
+        let chosen = (wanted != "auto" && candidates.contains { $0.0 == wanted })
+            ? wanted
+            : Self.qualities.first { qualityName in candidates.contains { $0.0 == qualityName } }!
+        let uri = candidates.first { $0.0 == chosen }!.1
+        if uri.path.lowercased().contains("_preview_") {
+            throw XmlyException(code: "preview_only",
+                                message: "服务器仅提供试听音频", definitive: true)
+        }
+        let entry = CachedAudio(number: number, quality: chosen, uri: uri,
+                                deadline: Self.urlDeadline(uri),
+                                verified: true, track: track)
+        if !closed && !expired { storeUrl(entry) }
+        remember(track)
+        return makeResolvedAudio(entry: entry, track: track)
+    }
+
+    private func makeResolvedAudio(entry: CachedAudio, track: Track) -> ResolvedAudio {
+        ResolvedAudio(
+            uri: entry.uri, requiresReward: false, track: track,
+            actualQuality: entry.quality, accountIdentity: identity,
+            expiresAt: entry.deadline,
+            cacheFinalUri: { [weak self, weak entry] finalUri in
+                guard let self, let entry,
+                      let validated = try? Self.mediaUri(finalUri.absoluteString)
+                else { return nil }
+                let deadline = Self.urlDeadline(validated, initial: entry.deadline)
+                if !self.closed && !self.expired
+                    && self.urls[self.urlKey(entry.number, entry.quality)] === entry {
+                    if let deadline, deadline <= Date() {
+                        self.urls.removeValue(forKey: self.urlKey(entry.number, entry.quality))
+                    } else {
+                        entry.uri = validated
+                        entry.deadline = deadline
+                        entry.verified = true
+                    }
+                }
+                return deadline
+            },
+            invalidateCachedUri: { [weak self, weak entry] in
+                guard let self, let entry else { return }
+                if self.urls[self.urlKey(entry.number, entry.quality)] === entry {
+                    self.urls.removeValue(forKey: self.urlKey(entry.number, entry.quality))
+                }
+            })
+    }
+
+    /// Upstream `invalidate`: drop cached URLs for one track, or all.
+    func invalidate(trackId: String? = nil) {
+        if closed { return }
+        guard let trackId, !trackId.isEmpty else {
+            urls.removeAll()
+            urlOrder.removeAll()
+            return
+        }
+        guard let number = try? xmlyIdentifier(trackId) else { return }
+        for key in urlOrder.filter({ urls[$0]?.number == number }) {
+            urls.removeValue(forKey: key)
+        }
+        urlOrder.removeAll { urls[$0] == nil }
+    }
+}
