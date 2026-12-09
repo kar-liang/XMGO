@@ -97,11 +97,76 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
    - 探针侧发现：站点 WAF 对 python-requests 默认 UA 返回空响应，换成
      Dart HttpClient 的 UA（原版 Dio 默认值）即正常，与接口/签名无关。
 
+## 当前进度（第三批：登录 + 极验 + 账号会话 + Keychain，2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号/语法自检，**未编译验证**；
+> 真编译以首次 CI 结果为准。本批未用任何真实账号凭据做测试（也没有）。
+
+已完成：
+
+1. **LoginService.swift**：移植 `xmly_login.dart`（737 行）全流程——
+   sendSms/verifySms（nonce → 发码 → 验码取 smsKey → quick login 三段式）、
+   签名（排序 canonical + salt 的 SHA-1，CommonCrypto）、手机号
+   RSA/ECB/PKCS1Padding 加密（手写 BigUInt 模幂，1024 位模数/65537）、
+   180 秒发码冷却与 600 秒 lot 防重放、挑战 600 秒过期/5 次尝试作废、
+   以及原版 `_request` 的重试策略（只重放被拒的 429 与 GET 传输失败，
+   POST 结果未知绝不自动重发）。登录端点在 passport.ximalaya.com、
+   请求头/UA/Cookie 与 XmlyClient 是两套，原版如此，故自带 URLSession
+   而非硬套 XmlyClient（模型层与哈希工具复用）。两处有意偏离：deviceId
+   改为生成一次并持久化到 UserDefaults（原版每进程随机，登录设备身份
+   跨启动稳定）；25 秒总超时与 512 KiB 流式截断映射为 URLSession 超时
+   + Content-Length 预检 + 落地字节数检查。
+2. **对拍样本（真对拍）**：`tools/login-harness/` 真跑原版
+   xmly_login.dart（逐字节拷贝，stub 依据见 Tests/README），产出
+   `Tests/login-vectors.json`：signature 3 组、RSA 固定填充加密 3 组、
+   config 1 组；两段均已用 Python 独立实现（hashlib.sha1 / pow）
+   交叉重算，全等。`_encryptMobile` 本体是随机填充 + 私有函数，无金
+   标准，靠固定填充样本锁算术、填充组装逐行对照，真机登录兜底。
+3. **GeetestSheet.swift**：极验 v4 的 WKWebView 弹层。HTML 与原版逐字
+   对齐（同一 CSP、gt4.js 地址、initGeetest4 配置与回调流），仅 JS 桥
+   由 flutter 的 callHandler('xmlyCaptcha', nonce, kind, value) 改为
+   webkit.messageHandlers 字典投递（语义不变）；五字段结果校验、45 秒
+   超时、一次性 nonce 绑定、主框架导航锁定、nonPersistent 数据存储
+   （无痕、不接触账号凭据）均照原版。**把握程度：中**——存疑点见下。
+4. **AccountStore.swift**：account_service 的单账号子集 + Keychain
+   凭据（kSecClassGenericPassword、AfterFirstUnlockThisDeviceOnly，对齐
+   原版 flutter_secure_storage 选项）。load 恢复并校验 identity/uid
+   一致、commit 先写密文再回读逐字节比对才换活凭据、登出清挑战+删
+   凭据；实现 CredentialsProvider（登录后 XmlyClient 即带账号，未登录
+   返回 nil 保留匿名模式）。Cookie 不另存罐：两边都只存 Credentials
+   JSON，Cookie 头由 XmlyClient 每次从凭据现拼。**砍掉 commit 里的
+   queryQuota 校验**（额度系统不移植，候选凭据靠 Credentials 格式校验
+   + 首次资料刷新暴露失效）。XmlyClient 配套新增 `userProfile`
+   （移植 XmlyProfile 的 homePage 资料：昵称/头像）及白名单条目。
+5. **LoginView 占位接入**：首页右上角账号入口 → 最小登录页（手机号 +
+   验证码 + 极验弹层挂载点），「发码 →（极验）→ 验码 → commit → 资料
+   刷新」界面流程已接通；登录后显示昵称/UID/会员状态与退出登录。
+   视觉细节后置。
+
+**待真机验证清单**（对应精简移植清单第四节验证项 1、2）：
+
+- [ ] 登录全链路：真实账号短信登录走通（发码 → 极验 → 验码 →
+      quick login），凭据落 Keychain、重启 App 后免登录恢复。
+- [ ] 极验触发与回填：sendSms 前极验是否如原版触发、gt4.js 在
+      WKWebView 内能否正常加载与出题。存疑点：① WKWebView 无法像
+      flutter_inappwebview 那样逐资源拦截，原版的资源白名单
+      （geetest/geevisit/gsensebot 三域、443、https）只靠文档内 CSP
+      执行，拦截粒度不同；② loadHTMLString(baseURL: about:blank) 后
+      webView.url 的实际值（预期 about:blank，桥校验已放行 nil 或该
+      值，靠 nonce 兜底）；③ 平台就绪门控的等价改写是否影响 gt4.js
+      初始化时序。
+- [ ] 会员状态显示：**原版根本没有会员状态接口**（账号页展示的是
+      额度，已砍），userProfile 目前只对 homePage 响应做 isVip/vip
+      字段的保守探测、大概率为空。需在真机登录后抓一份 homePage
+      完整响应，确认会员字段的真实位置与名称再定实现；在此之前
+      登录页会员状态显示「待验证」。
+- [ ] 登录后签名播放：用登录态播一集付费会员声音，走通 baseInfo
+      签名（AES 加密 + x-tk）+ paidMediaUrl 全集播放（验证项 2）。
+
 ## 下一批计划
 
-1. 登录 + 极验 + 账号：`XmlyLogin` 短信登录全流程、Geetest WKWebView
-   弹层、Credentials 进 Keychain（实现真实的 CredentialsProvider），
-   并用真实账号验证签名链路（baseInfo 加密 + x-tk）与会员付费专辑的
-   paidMediaUrl 全集播放——即移植清单第四节的 3 项动工前验证中剩余的
-   第 1、2 项（第 3 项加密对拍已在第一批完成）。
-2. 首次 CI 出包验证脚手架、加密层与本批代码的编译。
+1. 播放器：PlayerEngine（AVPlayer 封装：队列/下/上一集/进度/断点
+   续播/自动下一集）+ PlaybackSettings（倍速、跳过片头片尾、定时
+   关闭）+ NowPlaying（锁屏/耳机控制）+ PlayerView/MiniPlayer 转正，
+   并完成上面的「登录后签名播放」真机验证项。
+2. 首次 CI 出包验证脚手架与前三批代码的编译。

@@ -40,9 +40,11 @@ import Foundation
 /// - The client is not thread-safe beyond that; use one client per account
 ///   context like upstream.
 ///
-/// Credentials are injected through `CredentialsProvider`; this batch ships
-/// only the anonymous/static providers — Keychain-backed login arrives in
-/// the next batch.
+/// Credentials are injected through `CredentialsProvider`; batch 2 shipped
+/// the anonymous/static providers, batch 3 added the Keychain-backed
+/// AccountStore (AccountStore.swift) as the live provider, with the
+/// anonymous provider retained for logged-out browsing. Batch 3 also added
+/// `userProfile` (upstream XmlyProfile) and its whitelist entry.
 
 // MARK: - Credentials injection
 
@@ -197,6 +199,14 @@ final class XmlyClient {
         method == "POST" && origin == hotWordsOrigin && path == "/front-vertical"
     }
 
+    /// Batch-3 addition for the account profile (upstream XmlyProfile):
+    /// GET mobile /fmobile-user/homePage/ts-<ms>.
+    private static func isUserHomePage(_ method: String, _ origin: String, _ path: String) -> Bool {
+        method == "GET" && origin == mobile
+            && path.range(of: #"^/fmobile-user/homePage/ts-[0-9]+$"#,
+                          options: .regularExpression) != nil
+    }
+
     private static func isPaidTrack(_ method: String, _ origin: String, _ path: String) -> Bool {
         method == "GET" && origin == paidOrigin
             && path.range(of: #"^/mobile/track/pay/[1-9][0-9]{0,18}/ts-[0-9]+$"#,
@@ -217,7 +227,8 @@ final class XmlyClient {
         }
         guard method == "GET" else { return false }
         if ["/mobile/v1/album/info", albumTracksPath].contains(path) { return true }
-        if isPlaypage(method, origin, path) || isAlbumOverview(method, origin, path) {
+        if isPlaypage(method, origin, path) || isAlbumOverview(method, origin, path)
+            || isUserHomePage(method, origin, path) {
             return true
         }
         return path.range(of: #"^/mobile/track/[1-9][0-9]{0,18}$"#,
@@ -238,10 +249,10 @@ final class XmlyClient {
         }
         let method = rawMethod.uppercased()
         if !Self.endpointAllowed(method, origin, path)
-            || (account && origin == pcOrigin)
-            || (account && origin == hotWordsOrigin
+            || (account && origin == Self.pcOrigin)
+            || (account && origin == Self.hotWordsOrigin
                 && !Self.isAlbumSearch(method, origin, path))
-            || (account && origin == searchOrigin) {
+            || (account && origin == Self.searchOrigin) {
             // Upstream additionally rejects account-carrying requests to the
             // web/pc/hotwords origins outside the account endpoints; in this
             // subset the only web endpoint (search) is always called with
@@ -1160,7 +1171,7 @@ final class XmlyClient {
                 return makeResolvedAudio(entry: entry, track: cachedTrack)
             }
         }
-        var info = try await trackInfo(number)
+        let info = try await trackInfo(number)
         try Self.matchingId(info, number: number)
         // Upstream re-fetches baseInfo with a quota reward at this point when
         // the track is paid and unauthorized; dropped with the quota system —
@@ -1270,6 +1281,65 @@ final class XmlyClient {
                     self.urls.removeValue(forKey: self.urlKey(entry.number, entry.quality))
                 }
             })
+    }
+
+    // MARK: userProfile (upstream XmlyProfile, batch 3)
+
+    /// Upstream `XmlyProfile.load`: the public home-page profile for a uid
+    /// (nickname + avatar). This is the only account-info endpoint upstream
+    /// uses — upstream never fetches a membership/VIP status, so `isVip`
+    /// below is a conservative probe of the homePage payload and stays nil
+    /// unless the payload actually carries such a flag (UNCERTAIN: confirm
+    /// the real field name from a logged-in response on device).
+    func userProfile(uid rawUid: String) async throws -> AccountProfile {
+        guard xmlyFullMatch(rawUid, pattern: #"^[1-9][0-9]{0,19}$"#) else {
+            throw XmlyException(code: "invalid_id", message: "账号 UID 必须是正整数",
+                                definitive: true)
+        }
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let response = try await request(
+            method: "GET", origin: Self.mobile,
+            path: "/fmobile-user/homePage/ts-\(stamp)",
+            query: [("device", "android"), ("uid", rawUid)])
+        // request() already enforced ret == "0" for the mobile origin;
+        // upstream additionally pins the echoed uid.
+        guard xmlyText(response["uid"]) == rawUid else {
+            throw XmlyException(code: "invalid_profile",
+                                message: "公开账号资料格式或 UID 不匹配")
+        }
+        let nicknameRaw = response["nickname"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return AccountProfile(
+            uid: rawUid,
+            nickname: (nicknameRaw?.isEmpty == false) ? nicknameRaw : nil,
+            avatarUrl: Self.profileAvatar(response),
+            isVip: Self.profileVipFlag(response))
+    }
+
+    /// Upstream XmlyProfile._avatar: first usable of mobileMiddleLogo /
+    /// mobileSmallLogo / mobileLargeLogo (no whitespace/control chars,
+    /// http(s) with a host and no userinfo, "//" upgraded to https:).
+    private static func profileAvatar(_ response: [String: JSONValue]) -> URL? {
+        for key in ["mobileMiddleLogo", "mobileSmallLogo", "mobileLargeLogo"] {
+            guard case .string(let raw)? = response[key], raw.count <= 16384,
+                  !raw.unicodeScalars.contains(where: { $0.value <= 0x20 })
+            else { continue }
+            let text = raw.hasPrefix("//") ? "https:" + raw : raw
+            guard let url = URL(string: text),
+                  let scheme = url.scheme, scheme == "http" || scheme == "https",
+                  let host = url.host, !host.isEmpty, url.user == nil
+            else { continue }
+            return url
+        }
+        return nil
+    }
+
+    private static func profileVipFlag(_ response: [String: JSONValue]) -> Bool? {
+        for key in ["isVip", "vip", "is_vip"] {
+            if case .bool(let flag)? = response[key] { return flag }
+            if case .number(let number)? = response[key] { return number != 0 }
+        }
+        return nil
     }
 
     /// Upstream `invalidate`: drop cached URLs for one track, or all.
