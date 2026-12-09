@@ -143,6 +143,14 @@ final class XmlyClient {
         self.quality = quality
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
+        // Session-wide default UA matching the Android device identity the
+        // signed client context declares (and the login flow uses), so
+        // requests without an explicit per-endpoint UA do not leak the iOS
+        // CFNetwork default. Per-request UA overrides (collector / album
+        // overview) still win over this header.
+        configuration.httpAdditionalHeaders = [
+            "User-Agent": "ting_9.5.1(M2102J2SC,Android31)"
+        ]
         configuration.timeoutIntervalForRequest = 25
         configuration.timeoutIntervalForResource = 25
         self.session = URLSession(configuration: configuration,
