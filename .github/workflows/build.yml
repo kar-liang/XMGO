@@ -22,6 +22,9 @@ jobs:
           base64 --decode -i icon-1024.b64 -o Assets.xcassets/AppIcon.appiconset/icon-1024.png
           ls -l Assets.xcassets/AppIcon.appiconset/
 
+      - name: Set build number
+        run: sed -i '' 's/CURRENT_PROJECT_VERSION: "1"/CURRENT_PROJECT_VERSION: "${{ github.run_number }}"/' project.yml
+
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -56,6 +59,6 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0-${{ github.run_number }}
-          name: XMGO v1.0 (build ${{ github.run_number }})
+          tag_name: v0.1.0-${{ github.run_number }}
+          name: XMGO v0.1.0 (build ${{ github.run_number }})
           files: XMGO.ipa
