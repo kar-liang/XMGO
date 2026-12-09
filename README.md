@@ -317,7 +317,104 @@ commit `3a283388765967ee7a4f45c1bcce1dd880aec9ff`（main，2026-12-09 拉取）�
 - [ ] history sync 写回：播一集后官方 App 历史/续播点更新（随
       ProgressSink 接线批一起验）。
 
-## 下一批计划（第五批（下）：UI 主线接线，页面级）
+## 当前进度（第五批（下）：UI 主线接线，2026-12-09）
+
+> ⚠️ 本地无 Swift 编译器，本批 Swift 代码只做了括号/语法自检，**未编译
+> 验证**；真编译以 CI 结果为准。本批未用任何真实账号凭据做测试。
+
+已完成（占位页全部换成真实页面，MVP 主线收尾）：
+
+1. **AppServices.swift**（新增）：全 App 共享一份 XmlyClient +
+   Experience/Discovery/Browse/Ranking/History，按账号 identity 缓存、
+   登录/登出自动重建；`ServicesSkipProvider` 把 XmlyExperience 的
+   SkipRecommendationProviding 适配给 PlayerEngine（RootTabView 启动
+   时注入）；HistoryProgressSink 在 RootTabView 构造引擎时注入。
+2. **HomeView**：channels 玻璃胶囊频道条 + 频道内 Tab 条 →
+   home(pageId:tabId:) 分区分组列表（榜单分区带「榜单」标），下拉
+   刷新，登录态变化自动刷新；右上角账号入口（未登录开 LoginView、
+   已登录开 AccountView）。
+3. **DiscoveryView**：顶部全站热播榜横滑（AlbumCardView 带名次）；
+   categoryGroups 分组频道列表 → ChannelAlbumsView（categoryInfo
+   维度筛选条由 reachableDimensions/selectValue 驱动 +
+   categoryAlbums 分页）；XmlyBrowse「全部分类」兜底 →
+   BrowseAlbumsView 分页。
+4. **SearchView**：独立搜索 Tab（iOS 26 `.search` 角色）；专辑/声音/
+   主播分段（工具栏 Picker），声音点播、专辑跳 AlbumView；最近搜索
+   本地存 UserDefaults（12 条）；AlbumSearchView 为专辑内搜索
+   （searchAlbum，AlbumView 右上角入口）。
+5. **AlbumView**：album() 目录分页（200/页、正/倒序切换、上拉续
+   页）、头部订阅按钮（isSubscribed/setSubscribed）、每集点播组队
+   列、「播放全集」、单集左滑收藏（isFavorite 扫描填充心标）；云端
+   续播：progress 取上次记录，头部出现「继续收听」，点击经
+   locateTrack 定位页码后组队列起播并 seek 到 position（失败降级
+   单集播放）。**队列跨页补全已接**：PlayerEngine 纯新增
+   `queueExtender`/`appendToQueue`——next/自动连播越界时回调
+   AlbumQueuePager 拉下一页目录（按 track ID 去重），拉空才落回
+   原「已听到最新一集」语义；新队列起播时引擎自动清掉旧 extender。
+6. **LibraryView（书架）**：未登录显示登录引导；登录后订阅/收藏/
+   历史三分段，各自分页与下拉刷新（订阅刷新先 invalidateLibrary）；
+   订阅未读数角标；收藏点播 + 左滑取消收藏；历史带续播进度条，
+   点击经 locateTrack 组专辑队列续播（失败降级单集 + seek）。
+7. **PlayerView 补接**：当前声音的收藏/点赞行（isFavorite 初始态 +
+   trackCounts 计数，点按乐观更新、失败回滚；setLiked 的初始已赞
+   态接口不提供、从未赞起算，见下方存疑）；**ProgressSink 真实
+   实现 HistoryProgressSink**：started/paused/finished 即时上报，
+   progress 节流（≥30 秒或跨分钟，叠加引擎侧 15 秒合并），全部走
+   XmlyHistory.sync、失败静默、匿名跳过。
+8. **AccountView**：头像/昵称/UID、会员状态如实显示（isVip 探测为
+   nil 时显示「会员状态待确认」，不编造）、刷新资料、播放设置入口、
+   登出（logout + invalidateLibrary）；**PlaybackSettingsFormView**：
+   默认倍速、全局片头/片尾秒数、快进/快退步长、循环模式、自动下一
+   集，全部经 PlaybackSettingsStore.updateGlobal 落盘。
+9. **RootTabView**：三占位页换真实页 + 新增搜索 Tab；environment
+   注入 services（AppServices）与 environmentObject(accountStore)；
+   MiniPlayer 仍走 tabViewBottomAccessory（未改回）。
+
+### MVP 功能清单（逐项状态）
+
+- [x] 短信登录 + 极验 + Keychain 会话（第三批，真机已验登录）
+- [x] 首页推荐流/频道/榜单分区（匿名可看）
+- [x] 发现：热播榜、分类频道+维度筛选、分类浏览兜底
+- [x] 搜索：专辑/声音/主播 + 专辑内搜索 + 搜索历史
+- [x] 专辑页：目录分页/正倒序/订阅/单集收藏/云端续播定位
+- [x] 播放：队列/倍速/定时/跳过片头片尾/锁屏控制/断点续播
+- [x] 队列跨页补全（专辑页与历史续播两处接入）
+- [x] 书架：订阅/收藏/历史三分段（登录态）
+- [x] 官方历史进度同步（ProgressSink → XmlyHistory.sync）
+- [x] 播放页收藏/点赞与计数
+- [x] 账号页 + 播放设置表单
+- [x] 底栏 MiniPlayer（tabViewBottomAccessory，不再重叠）
+
+### 待真机验证清单（本批新增/汇总）
+
+- [ ] **付费会员专辑播全集**：登录后打开付费专辑，播非试听集，
+      确认 paidMediaUrl 路径拿到完整音频（清单第四节验证项 2）。
+- [ ] **底栏不再重叠**：播放中 MiniPlayer 位于 TabBar 上方、内容
+      不被遮挡（v1.0-3 重叠问题的复验）。
+- [ ] 后台播放 / 锁屏与耳机控制 / 来电打断恢复（第四批清单）。
+- [ ] 队列跨页：长专辑（>200 集）播到页边界自动续下一页；手动
+      下一集在边界同样续页；拉空后停在「已听到最新一集」。
+- [ ] 登录态首页流、书架三列表与官方 App 对照；收藏/订阅/点赞写
+      接口在官方 App 侧可见生效。
+- [ ] 历史同步：本 App 播一集后，官方 App 历史/续播点更新；从
+      书架历史、专辑页「继续收听」两处续播位置正确。
+- [ ] 跳过片头片尾：服务器推荐值（skipRecommendation）在专辑播放
+      时生效。
+- [ ] 搜索 Tab 与工具栏分段 Picker 的呈现（iOS 26 search 角色
+      Tab 的具体样式以真机为准）。
+
+### 已知未做（二期项）
+
+- 评论（声音评论/专辑评价）、主播主页与关注、专辑相似推荐与长
+  简介（albumSimilar/albumIntroduction）、订阅动态 updates。
+- 完整下载体系（批量/自动下载/转码），一期只有在线播放。
+- 配置备份导入导出、自定义主题色、多账号、听时统计页。
+- setLiked 初始已赞状态（playpage 不回该字段，播放页点赞从未赞
+  起算）；会员状态确切字段（等真机抓 homePage 响应后定）。
+- locateTrack 的 sort 与 album() ascending 的对应关系按
+  「0=正序」假设接入，待真机用倒序专辑验证。
+
+## 下一批计划（第五批（下）：UI 主线接线，页面级）【已完成，见上】
 
 数据层已就位（XmlyClient + Experience/Discovery/History +
 PlayerEngine），本批把占位页逐个换成真实页面，服务实例由 App 层

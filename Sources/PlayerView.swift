@@ -125,11 +125,17 @@ struct CoverImage: View {
 struct PlayerView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(PlaybackSettingsStore.self) private var settingsStore
+    @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
 
     @State private var panel: Panel?
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
+    // Batch 5b engagement state (favourite / like for the current track).
+    @State private var isFavorite = false
+    @State private var isLiked = false
+    @State private var likeCount: Int?
+    @State private var favoriteCount: Int?
 
     private enum Panel: String, Identifiable {
         case speed, sleep, queue, skip
@@ -156,6 +162,9 @@ struct PlayerView: View {
                     progressSection
                     transportSection
                     secondarySection
+                    if services.isLoggedIn {
+                        engagementSection(track: track)
+                    }
                     if let error = engine.errorMessage {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
@@ -194,6 +203,67 @@ struct PlayerView: View {
                 case .skip: SkipPanel()
                 }
             }
+            .task(id: engine.currentTrack?.id) {
+                await loadEngagement()
+            }
+        }
+    }
+
+    // MARK: Engagement (batch 5b: favourite / like)
+
+    private func engagementSection(track: Track) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                Task { await toggleFavorite(track) }
+            } label: {
+                secondaryLabel(
+                    title: favoriteCount.map { "\(formatXmlyCount($0)) 收藏" } ?? "收藏",
+                    systemImage: isFavorite ? "heart.fill" : "heart")
+                .foregroundStyle(isFavorite ? .red : .primary)
+            }
+            Button {
+                Task { await toggleLiked(track) }
+            } label: {
+                secondaryLabel(
+                    title: likeCount.map { "\(formatXmlyCount($0)) 点赞" } ?? "点赞",
+                    systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                .foregroundStyle(isLiked ? Color.accentColor : .primary)
+            }
+        }
+    }
+
+    private func loadEngagement() async {
+        guard services.isLoggedIn, let track = engine.currentTrack,
+              let experience = try? services.experience() else { return }
+        isFavorite = (try? await experience.isFavorite(trackId: track.number)) ?? false
+        if let counts = try? await experience.trackCounts(trackId: track.number) {
+            likeCount = counts.likes
+            favoriteCount = counts.favorites
+        }
+    }
+
+    private func toggleFavorite(_ track: Track) async {
+        guard let experience = try? services.experience() else { return }
+        let target = !isFavorite
+        isFavorite = target
+        do {
+            try await experience.setFavorite(track: track, favorite: target)
+            favoriteCount = max(0, (favoriteCount ?? 0) + (target ? 1 : -1))
+            services.invalidateLibrary()
+        } catch {
+            isFavorite = !target
+        }
+    }
+
+    private func toggleLiked(_ track: Track) async {
+        guard let experience = try? services.experience() else { return }
+        let target = !isLiked
+        isLiked = target
+        do {
+            try await experience.setLiked(track: track, liked: target)
+            likeCount = max(0, (likeCount ?? 0) + (target ? 1 : -1))
+        } catch {
+            isLiked = !target
         }
     }
 
