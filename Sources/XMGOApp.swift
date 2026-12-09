@@ -54,7 +54,10 @@ struct XMGOApp: App {
             }
             .task {
                 try? await Task.sleep(for: .seconds(1.0))
-                withAnimation(.easeOut(duration: 0.35)) {
+                // Batch 22: MeloX has no splash fade; normalised
+                // into its interface family (.smooth 0.34, the
+                // MotionSpec core show/hide duration).
+                withAnimation(.smooth(duration: 0.34)) {
                     showSplash = false
                 }
             }

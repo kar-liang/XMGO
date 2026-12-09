@@ -112,6 +112,15 @@ struct MiniPlayerView: View {
                     } else {
                         Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title3)
+                            // Batch 22 (MeloX): play/pause glyph swap
+                            // uses the symbol replace transition with a
+                            // snappy 0.2, not a hard cut — same values
+                            // as MeloX's mini player and transport.
+                            .contentTransition(.symbolEffect(
+                                .replace.downUp.wholeSymbol,
+                                options: .speed(1.6)))
+                            .animation(.snappy(duration: 0.2, extraBounce: 0),
+                                       value: engine.isPlaying)
                     }
                 }
                 .buttonStyle(.plain)
@@ -237,7 +246,10 @@ private struct AmbientBackground: View {
                 .id(seed)
                 .transition(.opacity)
         }
-        .animation(.easeInOut(duration: 0.6), value: seed)
+        // Batch 22: crossfade duration aligned to MeloX — its
+        // artwork-driven palette crossfade is easeInOut 0.8
+        // (NowPlayingBackground), up from our ad-hoc 0.6.
+        .animation(.easeInOut(duration: 0.8), value: seed)
         .ignoresSafeArea()
     }
 }
@@ -711,7 +723,7 @@ struct PlayerView: View {
                     withAnimation(.easeOut(duration: 0.17)) {
                         coverScale = 1.055
                     }
-                    withAnimation(.spring(response: 0.42, bounce: 0.24)
+                    withAnimation(.spring(duration: 0.42, bounce: 0.24)
                         .delay(0.17)) {
                         coverScale = 1
                     }
@@ -1032,6 +1044,15 @@ struct PlayerView: View {
                 } else {
                     Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 58))
+                        // Batch 22 (MeloX): same play/pause glyph
+                        // transition as the mini player — symbol
+                        // replace + snappy 0.2 (MeloX transport uses
+                        // the identical pair).
+                        .contentTransition(.symbolEffect(
+                            .replace.downUp.wholeSymbol,
+                            options: .speed(1.6)))
+                        .animation(.snappy(duration: 0.2, extraBounce: 0),
+                                   value: engine.isPlaying)
                 }
             }
             Spacer()

@@ -515,7 +515,7 @@ struct AlbumView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if introNeedsFold(intro) {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.25)) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
                             introExpanded.toggle()
                         }
                     } label: {
@@ -875,7 +875,10 @@ private struct AlbumAmbientBackground: View {
                 .id(seed)
                 .transition(.opacity)
         }
-        .animation(.easeInOut(duration: 0.6), value: seed)
+        // Batch 22: MeloX has no per-album ambient crossfade; the
+        // duration is normalised into its background-crossfade
+        // family (easeInOut 0.55, NowPlayingBackground style swap).
+        .animation(.easeInOut(duration: 0.55), value: seed)
         .ignoresSafeArea()
     }
 }
