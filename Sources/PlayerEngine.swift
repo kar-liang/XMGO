@@ -47,9 +47,9 @@ import Observation
 /// - Queue/session restore is lighter: the last queue + cursor persist
 ///   and restore paused (item loads lazily on play), without upstream's
 ///   repair/journal machinery.
-/// - Speed changes from the player write the *global* setting; the
-///   per-album speed override exists in the data model (settings page
-///   batch may write it) but the player panel does not.
+/// - Speed changes from the player used to write the *global*
+///   setting; batch 18 made them per-album (see setSpeed) — the
+///   global value remains as the default for untuned albums.
 
 // MARK: - Progress sink (official sync deferred)
 
@@ -594,8 +594,29 @@ final class PlayerEngine {
 
     // MARK: Speed
 
+    /// The album the player's speed control applies to; nil when the
+    /// current queue has no album context (single tracks, restored
+    /// queues without a source album) — the panel then edits the
+    /// global default instead.
+    var speedAlbumId: String? {
+        currentAlbumId.isEmpty ? nil : currentAlbumId
+    }
+
+    /// True when the current album carries its own stored speed (as
+    /// opposed to inheriting the global default).
+    var hasAlbumSpeed: Bool {
+        guard let albumId = speedAlbumId else { return false }
+        return settings.overrides(forAlbum: albumId)?.speed != nil
+    }
+
+    /// Batch 18: a speed change in the player is remembered for the
+    /// current album only (the user's call: no single global speed).
+    /// Applying the new value to the live player is unchanged. The
+    /// effective-speed refresh below already resolves through
+    /// `currentSettings`, so switching albums in `loadCurrent` picks
+    /// up that album's own speed automatically.
     func setSpeed(_ value: Double) {
-        settings.updateGlobal { $0.speed = value }
+        settings.setSpeed(value, forAlbum: speedAlbumId)
         refreshEffectiveSpeed()
         if isPlaying {
             player.rate = Float(effectiveSpeed)

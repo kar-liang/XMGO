@@ -33,6 +33,9 @@ import Observation
 // simply ignores them.
 
 struct PlaybackSettings: Codable, Equatable {
+    /// The *default* speed (batch 18): albums the listener tuned in the
+    /// player carry their own speed in AlbumPlaybackOverrides and win
+    /// over this value.
     var speed: Double = 1
     var skipIntroSeconds: Int = 0
     var skipOutroSeconds: Int = 0
@@ -233,6 +236,35 @@ final class PlaybackSettingsStore {
     func clearAlbumOverride(albumId: String) {
         guard albumOverrides.removeValue(forKey: albumId) != nil else { return }
         persistAlbumOverrides()
+    }
+
+    // MARK: Per-album speed (batch 18)
+
+    /// The speed one album plays at: the album's own stored value when
+    /// the listener set one (from the player panel), otherwise the
+    /// global default. The persisted global `speed` predates per-album
+    /// speeds, so on old installs it simply *is* the default — no
+    /// migration needed. (Same resolution `effective(albumId:)` does;
+    /// recommendations never carry a speed.)
+    func speed(forAlbum albumId: String?) -> Double {
+        guard let albumId, !albumId.isEmpty,
+              let value = albumOverrides[albumId]?.speed else {
+            return global.speed
+        }
+        return value
+    }
+
+    /// Records a player-panel speed choice for one album only; the
+    /// global default is left untouched. Without an album context the
+    /// choice lands on the global default instead of being dropped.
+    /// Persists through the album-overrides JSON
+    /// (`xmgo.playback.albumOverrides.v1`), like the skip overrides.
+    func setSpeed(_ value: Double, forAlbum albumId: String?) {
+        guard let albumId, !albumId.isEmpty else {
+            updateGlobal { $0.speed = value }
+            return
+        }
+        updateAlbumOverride(albumId: albumId) { $0.speed = value }
     }
 
     // MARK: Recommendations (session-only)
