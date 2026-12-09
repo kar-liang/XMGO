@@ -153,17 +153,27 @@ struct SearchView: View {
                 }
             } else {
                 ForEach(result.anchors, id: \.uid) { anchor in
-                    HStack(spacing: 12) {
-                        CoverImage(url: anchor.avatarUrl, size: 46)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(anchor.nickname)
-                                .font(.subheadline.weight(.medium))
-                            if !anchor.description.isEmpty {
-                                Text(anchor.description)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                    // Phase 2: anchor rows now push the anchor page.
+                    NavigationLink {
+                        AnchorView(uid: anchor.uid)
+                    } label: {
+                        HStack(spacing: 12) {
+                            CoverImage(url: anchor.avatarUrl, size: 46)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(anchor.nickname)
+                                    .font(.subheadline.weight(.medium))
+                                if !anchor.description.isEmpty {
+                                    Text(anchor.description)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
+                        }
+                    }
+                    .onAppear {
+                        if anchor.uid == result.anchors.last?.uid {
+                            Task { await loadMore() }
                         }
                     }
                 }

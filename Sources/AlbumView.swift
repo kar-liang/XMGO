@@ -64,6 +64,10 @@ struct AlbumView: View {
     @State private var cloudRecord: HistoryRecord?
     @State private var statusText: String?
     @State private var showSearch = false
+    // Phase 2: per-track comments + album reviews destinations.
+    @State private var commentTrack: Track?
+    @State private var showComments = false
+    @State private var showReviews = false
 
     private var hasMore: Bool { tracks.count < total }
 
@@ -110,6 +114,16 @@ struct AlbumView: View {
                 AlbumSearchView(album: album)
             }
         }
+        .navigationDestination(isPresented: $showComments) {
+            if let commentTrack {
+                TrackCommentsView(track: commentTrack)
+            }
+        }
+        .navigationDestination(isPresented: $showReviews) {
+            if let album {
+                AlbumReviewsView(album: album)
+            }
+        }
         .task { await reload() }
     }
 
@@ -124,9 +138,27 @@ struct AlbumView: View {
                         .font(.headline)
                         .lineLimit(3)
                     if let artist = (album ?? seed)?.artist, !artist.isEmpty {
-                        Text(artist)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        // Phase 2: tappable when the album payload
+                        // carries the anchor uid (Album.anchorUid);
+                        // plain text otherwise.
+                        if let anchorUid = (album ?? seed)?.anchorUid {
+                            NavigationLink {
+                                AnchorView(uid: anchorUid)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(artist)
+                                        .font(.subheadline)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(artist)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     if total > 0 {
                         Text("共 \(total) 集")
@@ -209,6 +241,14 @@ struct AlbumView: View {
                         .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.glass)
+                Button {
+                    showReviews = true
+                } label: {
+                    Label("评价", systemImage: "star.bubble")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.glass)
+                .disabled(album == nil)
             }
             .listRowSeparator(.hidden)
         }
@@ -231,6 +271,13 @@ struct AlbumView: View {
             }
         }
         .swipeActions(edge: .trailing) {
+            Button {
+                commentTrack = track
+                showComments = true
+            } label: {
+                Label("评论", systemImage: "text.bubble")
+            }
+            .tint(.blue)
             if accountStore.isLoggedIn {
                 Button {
                     Task { await toggleFavorite(track) }

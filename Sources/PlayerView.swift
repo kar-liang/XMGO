@@ -165,6 +165,15 @@ struct PlayerView: View {
                     if services.isLoggedIn {
                         engagementSection(track: track)
                     }
+                    // Phase 2: comments are readable anonymously, so the
+                    // entry is always shown; the comments page itself
+                    // gates writing behind login.
+                    NavigationLink {
+                        TrackCommentsView(track: track)
+                    } label: {
+                        secondaryLabel(title: "评论", systemImage: "text.bubble")
+                    }
+                    .buttonStyle(.plain)
                     if let error = engine.errorMessage {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
