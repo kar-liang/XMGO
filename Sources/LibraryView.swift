@@ -1,12 +1,18 @@
 import SwiftUI
 
-// MARK: - Library / bookshelf (batch 5b)
+// MARK: - Library / 我的 (batch 5b, restructured in batch 8)
 //
-// Three segments — subscriptions, favourites, history — all account
-// features: logged-out users get a login guide instead (the data layer
-// also refuses locally). Resume from history goes through locateTrack to
-// rebuild the album queue at the right page, falling back to a
-// single-track play when positioning fails.
+// Formerly the 书架 (bookshelf). Batch 8 renamed it 我的 and reshaped
+// the segments per user request: 订阅 / 历史 / 关注的主播 — the 收藏
+// segment (and its state/loading code) is gone from this page, and the
+// following list moved from a top link row into the third segment.
+// The XmlyExperience favorites endpoints are untouched: album/player
+// pages still favourite tracks, they just no longer surface here.
+// All three segments are account features: logged-out users get a
+// login guide instead (the data layer also refuses locally). Resume
+// from history goes through locateTrack to rebuild the album queue at
+// the right page, falling back to a single-track play when
+// positioning fails.
 
 struct LibraryView: View {
     @Environment(AppServices.self) private var services
@@ -20,14 +26,14 @@ struct LibraryView: View {
     @State private var subItems: [SubscriptionItem] = []
     @State private var subPage = 0
     @State private var subHasMore = true
-    // Favourites
-    @State private var favTracks: [Track] = []
-    @State private var favPage = 0
-    @State private var favHasMore = true
     // History
     @State private var histItems: [HistoryRecord] = []
     @State private var histPage = 0
     @State private var histTotal = 0
+    // Following anchors
+    @State private var followingProfiles: [AnchorProfile] = []
+    @State private var followingPage = 0
+    @State private var followingHasMore = true
 
     @State private var isLoading = false
     @State private var isPaging = false
@@ -35,6 +41,7 @@ struct LibraryView: View {
     @State private var statusText: String?
 
     private var histHasMore: Bool { histItems.count < histTotal }
+    private var myUid: String? { accountStore.credentials?.uid }
 
     var body: some View {
         NavigationStack {
@@ -45,7 +52,7 @@ struct LibraryView: View {
                     content
                 }
             }
-            .navigationTitle("书架")
+            .navigationTitle("我的")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -72,9 +79,9 @@ struct LibraryView: View {
 
     private var loginGuide: some View {
         ContentUnavailableView {
-            Label("登录后查看书架", systemImage: "books.vertical")
+            Label("登录后查看我的", systemImage: "person.crop.circle")
         } description: {
-            Text("订阅更新、收藏和收听历史都需要登录你的喜马拉雅账号。")
+            Text("订阅更新、收听历史和关注的主播都需要登录你的喜马拉雅账号。")
         } actions: {
             Button("去登录") { showLogin = true }
                 .buttonStyle(.glassProminent)
@@ -83,36 +90,10 @@ struct LibraryView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            // Phase 2: the following list is a full page of its own
-            // (AnchorFollowingView); the bookshelf keeps its three
-            // segments untouched and links to it from the top.
-            if let myUid = accountStore.credentials?.uid {
-                NavigationLink {
-                    AnchorFollowingView(uid: myUid)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "person.2.fill")
-                            .foregroundStyle(Color.accentColor)
-                        Text("我关注的主播")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Divider()
-            }
-
-            Picker("书架", selection: $segment) {
+            Picker("我的", selection: $segment) {
                 Text("订阅").tag(0)
-                Text("收藏").tag(1)
-                Text("历史").tag(2)
+                Text("历史").tag(1)
+                Text("关注的主播").tag(2)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
@@ -144,8 +125,8 @@ struct LibraryView: View {
     private var currentIsEmpty: Bool {
         switch segment {
         case 0: return subItems.isEmpty
-        case 1: return favTracks.isEmpty
-        default: return histItems.isEmpty
+        case 1: return histItems.isEmpty
+        default: return followingProfiles.isEmpty
         }
     }
 
@@ -203,43 +184,6 @@ struct LibraryView: View {
             .refreshable { await reloadCurrent() }
         case 1:
             List {
-                if favTracks.isEmpty {
-                    ContentUnavailableView("暂无收藏", systemImage: "heart",
-                                           description: Text("收藏的声音会显示在这里。"))
-                    .listRowSeparator(.hidden)
-                }
-                ForEach(Array(favTracks.enumerated()), id: \.element.id) { index, track in
-                    Button {
-                        engine.play(tracks: favTracks, startIndex: index)
-                    } label: {
-                        TrackRowView(track: track,
-                                     isCurrent: engine.currentTrack?.id == track.id,
-                                     isFavorite: true)
-                    }
-                    .buttonStyle(.plain)
-                    .onAppear {
-                        if track.id == favTracks.last?.id {
-                            Task { await loadMore() }
-                        }
-                    }
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            Task { await removeFavorite(track) }
-                        } label: {
-                            Label("取消收藏", systemImage: "heart.slash")
-                        }
-                    }
-                }
-                if isPaging || !favHasMore {
-                    if !favTracks.isEmpty {
-                        PagingFooterView(isLoading: isPaging, hasMore: favHasMore)
-                    }
-                }
-            }
-            .listStyle(.plain)
-            .refreshable { await reloadCurrent() }
-        default:
-            List {
                 if histItems.isEmpty {
                     ContentUnavailableView("暂无历史", systemImage: "clock",
                                            description: Text("听过的声音会显示在这里。"))
@@ -286,6 +230,60 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
             .refreshable { await reloadCurrent() }
+        default:
+            List {
+                if followingProfiles.isEmpty {
+                    ContentUnavailableView(
+                        "暂无关注", systemImage: "person.2",
+                        description: Text("关注的主播会显示在这里。"))
+                    .listRowSeparator(.hidden)
+                }
+                ForEach(followingProfiles) { profile in
+                    NavigationLink {
+                        AnchorView(uid: profile.uid)
+                    } label: {
+                        HStack(spacing: 12) {
+                            CoverImage(url: profile.avatar, size: 46)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 5) {
+                                    Text(profile.nickname)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    if profile.verified {
+                                        Image(systemName: "checkmark.seal.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                                if !profile.intro.isEmpty {
+                                    Text(profile.intro)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                if let fans = profile.fans {
+                                    Text("粉丝 \(formatXmlyCount(fans))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .onAppear {
+                        if profile.uid == followingProfiles.last?.uid {
+                            Task { await loadMore() }
+                        }
+                    }
+                }
+                if isPaging || !followingHasMore {
+                    if !followingProfiles.isEmpty {
+                        PagingFooterView(isLoading: isPaging, hasMore: followingHasMore)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .refreshable { await reloadCurrent() }
         }
     }
 
@@ -324,16 +322,6 @@ struct LibraryView: View {
         }
     }
 
-    private func removeFavorite(_ track: Track) async {
-        do {
-            try await services.experience().setFavorite(track: track, favorite: false)
-            favTracks.removeAll { $0.id == track.id }
-            services.invalidateLibrary()
-        } catch {
-            statusText = describe(error)
-        }
-    }
-
     // MARK: loading
 
     private func reloadCurrent() async {
@@ -349,15 +337,19 @@ struct LibraryView: View {
                 subPage = 1
                 subHasMore = result.hasMore
             case 1:
-                let result = try await services.experience().favorites(page: 1)
-                favTracks = result.items
-                favPage = 1
-                favHasMore = result.hasMore
-            default:
                 let result = try await services.history().list(page: 1)
                 histItems = result.items
                 histPage = result.page
                 histTotal = result.total
+            default:
+                guard let uid = myUid else {
+                    throw XmlyException(code: "not_logged_in",
+                                        message: "请先登录", definitive: true)
+                }
+                let result = try await services.anchor().following(uid: uid, page: 1)
+                followingProfiles = result.items
+                followingPage = 1
+                followingHasMore = result.hasMore
             }
         } catch {
             if currentIsEmpty { errorText = describe(error) }
@@ -376,18 +368,22 @@ struct LibraryView: View {
                 subItems.append(contentsOf: result.items.filter { !known.contains($0.album.id) })
                 subPage += 1
                 subHasMore = result.hasMore
-            case 1 where favHasMore:
-                let result = try await services.experience().favorites(page: favPage + 1)
-                let known = Set(favTracks.map(\.id))
-                favTracks.append(contentsOf: result.items.filter { !known.contains($0.id) })
-                favPage += 1
-                favHasMore = result.hasMore
-            case 2 where histHasMore:
+            case 1 where histHasMore:
                 let result = try await services.history().list(page: histPage + 1)
                 let known = Set(histItems.map(\.trackId))
                 histItems.append(contentsOf: result.items.filter { !known.contains($0.trackId) })
                 histPage = result.page
                 histTotal = result.total
+            case 2 where followingHasMore:
+                guard let uid = myUid else { break }
+                let result = try await services.anchor().following(
+                    uid: uid, page: followingPage + 1)
+                let known = Set(followingProfiles.map(\.uid))
+                followingProfiles.append(contentsOf: result.items.filter {
+                    !known.contains($0.uid)
+                })
+                followingPage += 1
+                followingHasMore = result.hasMore
             default:
                 break
             }

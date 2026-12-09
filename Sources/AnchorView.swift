@@ -7,9 +7,9 @@ import SwiftUI
 // (login-gated; logged-out users get the login sheet instead of an
 // error), and the albums / tracks segments. Albums push AlbumView;
 // tracks play as a queue from the loaded list (no single album
-// context, same as search results). AnchorFollowingView is the paged
-// "who this account follows" list, entered from the bookshelf's
-// 关注 segment.
+// context, same as search results). The paged "who this account
+// follows" list used to live here as AnchorFollowingView; batch 8
+// inlined it as the 关注的主播 segment of LibraryView （我的 page).
 
 struct AnchorView: View {
     @Environment(AppServices.self) private var services
@@ -340,120 +340,3 @@ struct AnchorView: View {
     }
 }
 
-// MARK: - Following list
-
-struct AnchorFollowingView: View {
-    @Environment(AppServices.self) private var services
-
-    let uid: String
-
-    @State private var profiles: [AnchorProfile] = []
-    @State private var page = 0
-    @State private var hasMore = true
-    @State private var isLoading = false
-    @State private var isPaging = false
-    @State private var errorText: String?
-
-    var body: some View {
-        Group {
-            if profiles.isEmpty, isLoading {
-                ProgressView("加载中…")
-            } else if profiles.isEmpty, let errorText {
-                ErrorRetryView(message: errorText) {
-                    Task { await reload() }
-                }
-            } else {
-                List {
-                    if profiles.isEmpty {
-                        ContentUnavailableView(
-                            "暂无关注", systemImage: "person.2",
-                            description: Text("关注的主播会显示在这里。"))
-                        .listRowSeparator(.hidden)
-                    }
-                    ForEach(profiles) { profile in
-                        NavigationLink {
-                            AnchorView(uid: profile.uid)
-                        } label: {
-                            HStack(spacing: 12) {
-                                CoverImage(url: profile.avatar, size: 46)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 5) {
-                                        Text(profile.nickname)
-                                            .font(.subheadline.weight(.medium))
-                                            .lineLimit(1)
-                                        if profile.verified {
-                                            Image(systemName: "checkmark.seal.fill")
-                                                .font(.caption2)
-                                                .foregroundStyle(.orange)
-                                        }
-                                    }
-                                    if !profile.intro.isEmpty {
-                                        Text(profile.intro)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    if let fans = profile.fans {
-                                        Text("粉丝 \(formatXmlyCount(fans))")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                        }
-                        .onAppear {
-                            if profile.uid == profiles.last?.uid {
-                                Task { await loadMore() }
-                            }
-                        }
-                    }
-                    if isPaging || !hasMore {
-                        if !profiles.isEmpty {
-                            PagingFooterView(isLoading: isPaging, hasMore: hasMore)
-                        }
-                    }
-                }
-                .listStyle(.plain)
-                .refreshable { await reload() }
-            }
-        }
-        .navigationTitle("我关注的主播")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await reload() }
-    }
-
-    private func reload() async {
-        isLoading = profiles.isEmpty
-        do {
-            let result = try await services.anchor().following(uid: uid, page: 1)
-            profiles = result.items
-            page = 1
-            hasMore = result.hasMore
-            errorText = nil
-        } catch {
-            if profiles.isEmpty { errorText = describe(error) }
-        }
-        isLoading = false
-    }
-
-    private func loadMore() async {
-        guard hasMore, !isPaging else { return }
-        isPaging = true
-        do {
-            let result = try await services.anchor().following(
-                uid: uid, page: page + 1)
-            let known = Set(profiles.map(\.uid))
-            profiles.append(contentsOf: result.items.filter {
-                !known.contains($0.uid)
-            })
-            page += 1
-            hasMore = result.hasMore
-        } catch { }
-        isPaging = false
-    }
-
-    private func describe(_ error: Error) -> String {
-        (error as? XmlyException)?.message ?? error.localizedDescription
-    }
-}
