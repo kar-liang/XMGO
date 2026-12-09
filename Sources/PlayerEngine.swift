@@ -262,6 +262,11 @@ final class PlayerEngine {
     private(set) var sleepRequest: SleepRequest?
     private(set) var sleepWaitingForEnd = false
     private(set) var sleepRemaining: TimeInterval?
+    /// Batch 7, pure addition (no behaviour change): the resolved
+    /// stream's actual quality (e.g. "m4a_128") of the current track,
+    /// for the player's quality badge. Nil until the current track's
+    /// audio has been resolved; reset on every new load.
+    private(set) var currentQuality: String?
 
     var currentTrack: Track? { queue.current }
     var hasCurrentTrack: Bool { currentTrack != nil }
@@ -699,6 +704,7 @@ final class PlayerEngine {
         errorMessage = nil
         statusMessage = nil
         position = 0
+        currentQuality = nil
         duration = track.duration
         refreshEffectiveSpeed()
         fetchSkipRecommendationIfNeeded(for: track)
@@ -725,6 +731,7 @@ final class PlayerEngine {
     }
 
     private func apply(audio: ResolvedAudio, startPosition: Double?, manualReplay: Bool) {
+        currentQuality = audio.actualQuality
         let item: AVPlayerItem
         if audio.headers.isEmpty {
             item = AVPlayerItem(url: audio.uri)
