@@ -710,15 +710,27 @@ struct PlayerView: View {
     }
 
     private var volumeRow: some View {
-        HStack(spacing: 10) {
+        // Batch 12: one strict midline for the whole row (MeloX
+        // parity). The row and every child share the same fixed 30pt
+        // height with center alignment, so both speaker glyphs sit
+        // exactly on the MPVolumeView slider's track line — before,
+        // the caption-sized glyphs were centered against their own
+        // small frames and rode visibly low next to the slider.
+        // Glyph sizes and the muted white match MeloX (small speaker
+        // left, big speaker right). No AirPlay button here: it lives
+        // in the bottom icon row (batch 11).
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: "speaker.fill")
-                .font(.caption)
+                .font(.system(size: 14))
+                .frame(width: 22, height: 30)
             SystemVolumeView()
                 .frame(height: 30)
             Image(systemName: "speaker.wave.3.fill")
-                .font(.caption)
+                .font(.system(size: 18))
+                .frame(width: 26, height: 30)
         }
-        .foregroundStyle(.white.opacity(0.75))
+        .frame(height: 30)
+        .foregroundStyle(.white.opacity(0.55))
         .padding(.horizontal, 6)
     }
 

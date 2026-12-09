@@ -53,8 +53,9 @@ struct RootTabView: View {
                 MiniPlayerView { showPlayer = true }
             }
         }
-        // Batch 10: xmgo://player deep link (Live Activity / Dynamic
-        // Island tap) presents the player, like a MiniPlayer tap.
+        // xmgo://player deep link presents the player, like a
+        // MiniPlayer tap. (Added in batch 10 for the Live Activity;
+        // the activity is gone since batch 12, the link stays.)
         // Batch 11: presentation is a full-screen cover (was a sheet)
         // so the ambient background reaches every screen edge, MeloX
         // style; dismissal is the player's own pull-down gesture.

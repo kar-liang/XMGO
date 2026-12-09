@@ -5,7 +5,7 @@ options:
     iOS: "26.0"
 settings:
   base:
-    MARKETING_VERSION: "0.3.0"
+    MARKETING_VERSION: "0.3.1"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
@@ -41,7 +41,6 @@ targets:
           - UIInterfaceOrientationPortrait
         UIBackgroundModes:
           - audio
-        NSSupportsLiveActivities: true
         CFBundleURLTypes:
           - CFBundleURLName: com.karliang.xmgo
             CFBundleURLSchemes:
@@ -53,28 +52,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
-    dependencies:
-      - target: XMGOActivityWidget
-        embed: true
-  # Batch 10: WidgetKit extension hosting only the playback Live
-  # Activity (Dynamic Island + lock screen). The shared attributes
-  # file is compiled into both targets.
-  XMGOActivityWidget:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: Widgets
-      - path: Sources/PlaybackActivityAttributes.swift
-    info:
-      path: Widgets/Info.plist
-      properties:
-        CFBundleShortVersionString: "$(MARKETING_VERSION)"
-        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.karliang.xmgo.activity
-        GENERATE_INFOPLIST_FILE: NO
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SWIFT_VERSION: "5.0"
+    # Batch 12: the batch-10 WidgetKit extension (playback Live
+    # Activity) was removed again — see README batch 12. The app is
+    # a single target once more; the Dynamic Island and lock screen
+    # are served by the system Now Playing UI instead.

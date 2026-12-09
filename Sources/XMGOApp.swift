@@ -1,10 +1,12 @@
 import SwiftUI
 
 extension Notification.Name {
-    /// Posted when a `xmgo://player` deep link arrives (batch 10: the
-    /// Live Activity / Dynamic Island tap target). RootTabView observes
-    /// it and presents the full-screen player — the same `showPlayer`
-    /// state the MiniPlayer tap drives.
+    /// Posted when a `xmgo://player` deep link arrives. RootTabView
+    /// observes it and presents the full-screen player — the same
+    /// `showPlayer` state the MiniPlayer tap drives. (Batch 10 added
+    /// this as the Live Activity tap target; batch 12 removed the
+    /// Live Activity, but the deep link itself is kept, harmless and
+    /// available for future use.)
     static let xmgoOpenPlayer = Notification.Name("xmgo.openPlayer")
 }
 
