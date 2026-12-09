@@ -454,7 +454,7 @@ struct LibraryView: View {
             let history = try services.history()
             let hint = try await history.locateTrack(
                 albumId: record.albumId, trackId: record.trackNumber)
-            let client = services.makeClient()
+            let client = try services.makeClient()
             let ascending = hint.sort == 0
             // Batch 17: hint.page / hint.indexInList are coordinates in
             // the PC show endpoint's 30-per-page system; the catalogue
