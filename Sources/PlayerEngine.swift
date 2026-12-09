@@ -496,6 +496,7 @@ final class PlayerEngine {
         errorMessage = nil
         cancelSleep()
         nowPlaying.clear()
+        PlaybackActivityController.shared.end()
         defaults.removeObject(forKey: Self.sessionKey)
     }
 
@@ -513,6 +514,10 @@ final class PlayerEngine {
         }
         wantsPlayback = true
         activateSessionAndPlay()
+        PlaybackActivityController.shared.sync(
+            track: currentTrack, isPlaying: true,
+            position: position, duration: duration,
+            qualityRaw: currentQuality)
     }
 
     func pause() {
@@ -526,6 +531,10 @@ final class PlayerEngine {
             sink.playbackPaused(track: track, position: position)
         }
         updateNowPlaying()
+        PlaybackActivityController.shared.sync(
+            track: currentTrack, isPlaying: false,
+            position: position, duration: duration,
+            qualityRaw: currentQuality)
     }
 
     func next() {
@@ -649,6 +658,10 @@ final class PlayerEngine {
             sink.playbackPaused(track: track, position: position)
         }
         updateNowPlaying()
+        PlaybackActivityController.shared.sync(
+            track: currentTrack, isPlaying: false,
+            position: position, duration: duration,
+            qualityRaw: currentQuality)
     }
 
     // MARK: Session restore
@@ -761,6 +774,12 @@ final class PlayerEngine {
         duration = audio.track.duration
         sink.playbackStarted(track: audio.track, position: start)
         updateNowPlaying()
+        // Batch 10: a new track finished loading — (re)start the Live
+        // Activity for it.
+        PlaybackActivityController.shared.sync(
+            track: audio.track, isPlaying: wantsPlayback,
+            position: start, duration: audio.track.duration,
+            qualityRaw: currentQuality)
     }
 
     private func attachItemObservers(_ item: AVPlayerItem) {
@@ -856,6 +875,7 @@ final class PlayerEngine {
             statusMessage = "已听到最新一集"
         }
         updateNowPlaying()
+        PlaybackActivityController.shared.end()
     }
 
     /// Appends tracks to the live queue, dropping ones already present
