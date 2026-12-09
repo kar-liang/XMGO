@@ -59,8 +59,8 @@ final class NowPlayingController {
             self?.dispatch { $0.onPreviousTrack?() }
             return .success
         }
-        commandCenter.seekToPlaybackPositionCommand.addTarget { [weak self] event in
-            guard let event = event as? MPSeekToPlaybackPositionCommandEvent else {
+        commandCenter.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
             }
             let position = event.positionTime

@@ -211,7 +211,7 @@ final class PlaybackPolicy {
     /// True when a countdown sleep should fire now.
     func pollSleep() -> Bool {
         guard let request = sleepRequest, request.mode == .afterDuration,
-              let sleepDeadline, !Date().isBefore(sleepDeadline) else { return false }
+              let sleepDeadline, Date() >= sleepDeadline else { return false }
         if request.waitForEnd {
             sleepWaitingForEnd = true
             return false
@@ -224,7 +224,7 @@ final class PlaybackPolicy {
         guard let request = sleepRequest else { return false }
         if request.mode == .endOfTrack { return consumeSleep() }
         if sleepWaitingForEnd
-            || (sleepDeadline.map { !Date().isBefore($0) } ?? false) {
+            || (sleepDeadline.map { Date() >= $0 } ?? false) {
             return consumeSleep()
         }
         return false
