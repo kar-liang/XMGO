@@ -407,13 +407,11 @@ struct HomeView: View {
             Button {
                 engine.togglePlayPause()
             } label: {
-                // Batch 27: same morphing control as the mini
+                // Batch 27: same control as the mini
                 // player and the player page.
                 PlayPauseMorphLabel(
                     isPlaying: engine.isPlaying,
-                    isBuffering: engine.isBuffering,
-                    glyphSize: 22,
-                    ringSize: 32
+                    glyphSize: 22
                 )
             }
             .buttonStyle(.plain)

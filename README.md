@@ -543,7 +543,15 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 
 ## 第二十六批（0.5.5，已交付真机全验）：0.5.4 真机反馈三项 + 音量条 + 锁屏封面
 
-## 第二十七批（0.5.6，已推送待构建）：播放图标动画 + 播放页垫黑 + 封面图磁盘缓存 + 首页固定顶栏
+## 第二十七批（0.5.7，已推送待构建）：0.5.6 真机反馈修复——播放图标退回 symbol 切换、MiniPlayer 随滚动收起、缓冲加载圈去掉（垫黑暂缓不动）
+
+- 5. 缓冲加载圈去掉（Yuan 2026-12-10 15:29）：PlayPauseMorphLabel 的外圈 ProgressView 转圈删掉，三处（MiniPlayer、播放页、首页正在播放行）只剩图标；缓冲时图标保持不动、无任何转圈提示。isBuffering/ringSize/ringTint 参数与三处调用点的多余实参一并清理。
+
+Yuan 真机反馈（v0.5.6-89）：
+- 1. 播放图标做坏了：自绘形变图标在播放态只剩一条斜杠「/」（播放页、MiniPlayer、首页正在播放行三处同坏）。修法：先查 PlayPauseMorphShape 的路径插值为何退化成单条斜线；若形变无法验明修好，退回 0.5.5 的 SF Symbol 切换（symbol replace + snappy 0.2），保留缓冲守卫与外圈转圈。 **已修（0.5.7 候选，本地未推）：算过插值——路径数学没错，p=1 时两边都是规整竖条；但真机截图逐像素量过，那条斜杠就是 p=0 三角形的下斜边、只有这一条边（斜率/角度/长度/粗细全对得上），填充全无。病根在动画 Shape 渲染层，最大嫌疑是 p=0 时右四边形退化成单点那个子路径把 CGPath 填充/描边搞坏了，本地验不明，按兜底退回 0.5.5 的 symbol 切换（play.fill ↔ pause.fill + replace.downUp + snappy 0.2），MorphingPlayPauseIcon 与 PlayPauseMorphShape 已删，缓冲守卫与外圈转圈保留。**
+- 2. 垫黑没生效：先不管，影响不大，暂缓（保留 .presentationBackground(.clear) 原方案，不再追）。
+- 3. 冷启动封面正常了 ✅。
+- 4. 首页固定顶栏理解错了（Yuan 2026-12-10 15:23 纠正：之前描述错了，重录屏）：重点不是顶栏固定，而是 **MeloX 的 MiniPlayer 随滚动方向自动隐藏/出现——首页往下滑隐藏、往上滑回来，tab 栏一直留在原地**。新录屏 ~/workspace/user/media_library/video/30/307366d014a03071621e203bebce31c2123f01a596aff7c160ea44b30b36963a.mp4。修法：跟踪首页滚动方向，往下超阈值隐藏、往上出现，滑动 + 淡入淡出；fixedHeader 保持原样不动。 **已修（0.5.7 候选，本地未推）：逐帧确认往下滑时 MiniPlayer 收起、tab 栏缩成左下小胶囊（只剩首页图标），往上滑两者一起回来。MeloX 源码确认机制就是系统修饰符 `.tabBarMinimizeBehavior(.onScrollDown)`（iOS 26），无自定义滚动跟踪；修法：RootTabView 的 TabView 后加一行该修饰符，全 tab 通用。fixedHeader 未动。**
 
 - 4. MeloX 首页滚动动画能不能做（Yuan 2026-12-10 14:40，附 MeloX 首页上下滑录屏）。录屏内容：首页上下滑动，顶部「首页」大标题 + 推荐/音乐/播客切换 + 右上胶囊（声波/头像）固定不动，内容（每日推荐/热歌榜大卡、各横滑卡片行）在下面滑动，底部 tab 栏与 MiniPlayer 半透明悬浮、内容从下面透过。现状：我方首页用 NavigationStack 大标题，滚动时会折叠收起，没有顶部切换栏，「正在播放」行随内容一起滚走。能做：把顶部做成固定 header（标题 + 切换栏 + 右上胶囊放在 ScrollView 外面不动），内容在 ScrollView 里滑，底部沿用现有悬浮 tab 栏 + MiniPlayer。Yuan 2026-12-10 14:42 确认加进 0.5.6，编版后他看效果。
 

@@ -86,6 +86,21 @@ struct RootTabView: View {
                 }
             }
         }
+        // Batch 27 (item 4, corrected): MeloX's MiniPlayer hides on
+        // scroll down and returns on scroll up — and the source check
+        // showed there is no custom scroll tracking behind it at all.
+        // MeloX's ContentView puts a single system modifier on its
+        // TabView: .tabBarMinimizeBehavior(.onScrollDown). On scroll
+        // down the tab bar shrinks to a compact floating pill (current
+        // tab icon only) and the tabViewBottomAccessory (MiniPlayer)
+        // slides/fades away with it; on scroll up both come back.
+        // The threshold, slide + fade animation and flicker guard are
+        // all the system's, so this matches MeloX exactly instead of
+        // re-implementing direction tracking by hand. It is on the
+        // TabView itself, so it is universal across tabs (home,
+        // history, 我的, search) exactly like MeloX's — no per-page
+        // wiring, and HomeView's fixedHeader is untouched.
+        .tabBarMinimizeBehavior(.onScrollDown)
         .environment(playerEngine)
         .environment(settingsStore)
         .environment(services)

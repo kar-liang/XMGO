@@ -128,14 +128,11 @@ struct MiniPlayerView: View {
                 Button {
                     engine.togglePlayPause()
                 } label: {
-                    // Batch 27: true morph (triangle <-> bars) with
-                    // a buffering ring around the glyph, instead of
-                    // the old symbol swap + spinner branch swap.
+                    // Batch 27: symbol swap, no buffering ring
+                    // (removed 2026-12-10 at Yuan's request).
                     PlayPauseMorphLabel(
                         isPlaying: engine.isPlaying,
-                        isBuffering: engine.isBuffering,
-                        glyphSize: 20,
-                        ringSize: 30
+                        glyphSize: 20
                     )
                 }
                 .buttonStyle(.plain)
@@ -471,116 +468,48 @@ private struct AirPlayRoutePicker: UIViewRepresentable {
 
 /// Batch 27: one play/pause control for the mini player, the
 /// player page and the home now-playing row (HomeView also uses
-/// it, so these two types are internal, not private).
+/// it, so this type is internal, not private).
 ///
-/// The glyph is a true morph, not an SF Symbol swap: a custom
-/// shape interpolates the play triangle into the pause bars
-/// (the triangle's base becomes the left bar, its tip grows
-/// into the right bar), so the icon deforms in place instead
-/// of sliding out and back in. MeloX itself uses the plain
+/// Batch 27 first shipped a true morph here — a custom Shape
+/// interpolating the play triangle into the pause bars. On
+/// device (0.5.6-89) it rendered as a single diagonal slash
+/// in the playing state at all three call sites: pixel
+/// measurement of the screenshot shows exactly the stroked
+/// lower edge of the play triangle (slope -0.566, 29.5°,
+/// length 154px at the 58pt glyph, ~2.3pt stroke) with no
+/// fill and no other edge, while the path math itself checks
+/// out at every progress (both quads non-degenerate, two
+/// proper bars at progress 1). The failure is in the
+/// animated-Shape rendering layer — prime suspect is the
+/// degenerate right-quad subpath (all four points identical
+/// at progress 0) corrupting the CGPath — and it cannot be
+/// verified locally (no Swift compiler, no device), so the
+/// morph is reverted to the proven 0.5.5 approach: the plain
 /// play.fill ↔ pause.fill symbol replace
-/// (.replace.downUp.wholeSymbol, speed 1.6, snappy 0.2) — this
-/// goes one step further, the way Apple Music's transport
-/// does. While buffering the glyph stays put at its current
-/// state and a spinner ring fades in around it, instead of
+/// (.replace.downUp.wholeSymbol, speed 1.6, snappy 0.2), the
+/// same pair MeloX's mini player and transport use. Kept from
+/// batch 27: the glyph stays put while buffering instead of
 /// the old branch swap that crossfaded the triangle and the
 /// spinner on top of each other (and, with the transient
 /// .paused in between, flashed ▶ → spinner → ▶ → spinner).
+/// The buffering ring itself was removed 2026-12-10 at
+/// Yuan's request — no spinner at all while loading.
 struct PlayPauseMorphLabel: View {
     var isPlaying: Bool
-    var isBuffering: Bool
     var glyphSize: CGFloat
-    var ringSize: CGFloat
-    var ringTint: Color? = nil
 
     var body: some View {
-        ZStack {
-            MorphingPlayPauseIcon(isPlaying: isPlaying, size: glyphSize)
-                .frame(width: glyphSize, height: glyphSize)
-            Group {
-                if let ringTint {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(ringTint)
-                } else {
-                    ProgressView().progressViewStyle(.circular)
-                }
-            }
-            .frame(width: ringSize, height: ringSize)
-            .opacity(isBuffering ? 1 : 0)
-        }
-        .frame(width: ringSize, height: ringSize)
-        .animation(.easeInOut(duration: 0.2), value: isBuffering)
-    }
-}
-
-/// The morphing glyph: progress 0 is the play triangle,
-/// progress 1 is the pause bars. Both states are four-point
-/// quads, so the path interpolates cleanly — the left quad
-/// goes from a degenerate triangle (its two right points are
-/// the apex) to the left bar, while the right quad grows from
-/// a single point at the apex into the right bar.
-struct MorphingPlayPauseIcon: View {
-    var isPlaying: Bool
-    var size: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let progress: CGFloat = isPlaying ? 1 : 0
-        ZStack {
-            PlayPauseMorphShape(progress: progress).fill()
-            PlayPauseMorphShape(progress: progress)
-                .stroke(style: StrokeStyle(
-                    lineWidth: max(1, size * 0.04),
-                    lineCap: .round, lineJoin: .round))
-        }
-        .animation(
-            reduceMotion ? nil : .snappy(duration: 0.3, extraBounce: 0),
-            value: isPlaying)
-    }
-}
-
-private struct PlayPauseMorphShape: Shape {
-    /// 0 = play triangle, 1 = pause bars.
-    var progress: CGFloat
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let p = min(max(progress, 0), 1)
-        // Unit points, y down. Left quad: play triangle (right
-        // points both at the apex) -> pause left bar. Right
-        // quad: single point at the apex -> pause right bar.
-        let leftPlay: [CGPoint] = [
-            CGPoint(x: 0.16, y: 0.08), CGPoint(x: 0.16, y: 0.92),
-            CGPoint(x: 0.90, y: 0.50), CGPoint(x: 0.90, y: 0.50),
-        ]
-        let leftPause: [CGPoint] = [
-            CGPoint(x: 0.14, y: 0.08), CGPoint(x: 0.14, y: 0.92),
-            CGPoint(x: 0.38, y: 0.92), CGPoint(x: 0.38, y: 0.08),
-        ]
-        let rightPlay: [CGPoint] = Array(
-            repeating: CGPoint(x: 0.90, y: 0.50), count: 4)
-        let rightPause: [CGPoint] = [
-            CGPoint(x: 0.62, y: 0.08), CGPoint(x: 0.62, y: 0.92),
-            CGPoint(x: 0.86, y: 0.92), CGPoint(x: 0.86, y: 0.08),
-        ]
-        var path = Path()
-        for (play, pause) in [(leftPlay, leftPause),
-                              (rightPlay, rightPause)] {
-            let pts = zip(play, pause).map { a, b in
-                CGPoint(
-                    x: (a.x + (b.x - a.x) * p) * rect.width,
-                    y: (a.y + (b.y - a.y) * p) * rect.height)
-            }
-            path.move(to: pts[0])
-            path.addLines(Array(pts.dropFirst()))
-            path.closeSubpath()
-        }
-        return path
+        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+            .font(.system(size: glyphSize))
+            // 0.5.5 (MeloX): play/pause glyph swap uses the
+            // symbol replace transition with a snappy 0.2,
+            // not a hard cut.
+            .contentTransition(.symbolEffect(
+                .replace.downUp.wholeSymbol,
+                options: .speed(1.6)))
+            .animation(.snappy(duration: 0.2, extraBounce: 0),
+                       value: isPlaying)
+            .frame(width: glyphSize, height: glyphSize)
     }
 }
 
@@ -1400,15 +1329,11 @@ struct PlayerView: View {
             Button {
                 engine.togglePlayPause()
             } label: {
-                // Batch 27: true morph (triangle <-> bars) with a
-                // buffering ring around the glyph, instead of the
-                // old symbol swap + spinner branch swap.
+                // Batch 27: symbol swap, no buffering ring
+                // (removed 2026-12-10 at Yuan's request).
                 PlayPauseMorphLabel(
                     isPlaying: engine.isPlaying,
-                    isBuffering: engine.isBuffering,
-                    glyphSize: 58,
-                    ringSize: 64,
-                    ringTint: .white
+                    glyphSize: 58
                 )
             }
             Spacer()
