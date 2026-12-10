@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import UIKit
 
 /// Playback engine ported from upstream `lib/services/player_service.dart`
 /// (4308 lines) + the runtime half of `lib/services/playback_policy.dart`,
@@ -380,6 +381,21 @@ final class PlayerEngine {
             guard let self else { return }
             MainActor.assumeIsolated { self.handleRouteChange(notice) }
         })
+        // Batch 22 (item 4): the session is no longer dropped on
+        // pause (the MPVolumeView-backed slider only writes while
+        // the session is active), so it is yielded here instead —
+        // when the app leaves the foreground while paused.
+        // Playing is unaffected: deactivateSessionIfPaused is a
+        // no-op while wantsPlayback is set, so background audio
+        // keeps running. Locking the device backgrounds the app,
+        // so a sleep-timer pause is yielded at lock too.
+        sessionTokens.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.deactivateSessionIfPaused() }
+        })
     }
 
     private func configureRemoteCommands() {
@@ -517,7 +533,14 @@ final class PlayerEngine {
     func pause() {
         wantsPlayback = false
         player.pause()
-        deactivateSession()
+        // Batch 22 (item 4): do NOT drop the audio session here.
+        // The volume slider writes through a hidden MPVolumeView
+        // UISlider, which only takes effect while the session is
+        // active — deactivating on pause made the slider dead until
+        // the next play, and KVO snapped it back to the unchanged
+        // system volume. The session is yielded later instead: when
+        // the player page disappears or the app backgrounds (see
+        // deactivateSessionIfPaused).
         if state == .playing || state == .loading { state = .paused }
         isPlaying = false
         saveProgressForCurrent(force: true)
@@ -675,7 +698,11 @@ final class PlayerEngine {
         cancelSleep()
         wantsPlayback = false
         player.pause()
-        deactivateSession()
+        // Batch 22 (item 4): same rule as pause() — the sleep
+        // timer's pause does not drop the session either; it is
+        // yielded when the player page disappears or the app
+        // backgrounds, so volume stays adjustable after the
+        // timer fires.
         state = .paused
         isPlaying = false
         statusMessage = "定时关闭，已暂停"
@@ -1006,6 +1033,19 @@ final class PlayerEngine {
             return
         }
         player.playImmediately(atRate: Float(effectiveSpeed))
+    }
+
+    /// Batch 22 (item 4): yield the audio session, but only when
+    /// playback is paused. The session is deliberately kept active
+    /// across pause() so the MPVolumeView-backed volume slider
+    /// (which only writes while the session is active) keeps
+    /// working; this is the deferred yield point — called when the
+    /// player page disappears and when the app backgrounds.
+    /// No-op while playing (wantsPlayback set) or when the session
+    /// is already inactive.
+    func deactivateSessionIfPaused() {
+        guard !wantsPlayback else { return }
+        deactivateSession()
     }
 
     private func deactivateSession() {

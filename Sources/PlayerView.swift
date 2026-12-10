@@ -18,7 +18,9 @@ import SwiftUI
 /// Batch 11 (user-confirmed detail pass):
 /// - Presented full-screen (RootTabView uses fullScreenCover), the
 ///   ambient wash reaches every edge; there is no close button —
-///   a pull-down drag on the cover / header dismisses.
+///   dismissal is the system zoom transition (batch 22 item 5):
+///   a downward drag shrinks the page into a rounded card over
+///   the home page, and tapping the grabber dismisses the same way.
 /// - The manuscript page is gone (feature dropped), as are the
 ///   15-second skip buttons, the loop-mode picker and the like button.
 ///   Transport is exactly previous / play-pause / next.
@@ -36,9 +38,9 @@ import SwiftUI
 /// inter-block gap (see Layout below) with the leftover space split
 /// evenly above and below the block column.
 
-/// Batch 21: pull-to-dismiss offset isolated into PullDragState /
-/// PullOffsetContainer so drag frames no longer rebuild the page
-/// (the jerkiness fix); layout rebuilt to MeloX's source values —
+/// Batch 21: layout rebuilt to MeloX's source values —
+/// (the batch-21 manual pull-to-dismiss offset wrapper is gone
+/// since batch 22 item 5: dismissal is the system zoom transition);
 /// fixed 279pt control block, flexible cover zone, 32pt margins,
 /// play/pause cover breathing 0.74↔1.0 with the start-play pop;
 /// the queue becomes a page switch (cover fades/scales out, list
@@ -84,11 +86,20 @@ func xmlyQualityDetail(_ quality: String) -> String {
 struct MiniPlayerView: View {
     @Environment(PlayerEngine.self) private var engine
     var onOpen: () -> Void
+    /// Batch 22 (item 5): zoom-transition source for the full
+    /// player — the cover art here is the rect the player page
+    /// zooms from on present and back into on dismiss (same wiring
+    /// as MeloX's MiniPlayerView / ContentView pair).
+    let artworkTransitionID: String
+    let artworkTransitionNamespace: Namespace.ID
 
     var body: some View {
         if let track = engine.currentTrack {
             HStack(spacing: 12) {
                 CoverImage(url: track.coverUrl, size: 40)
+                    .matchedTransitionSource(
+                        id: artworkTransitionID,
+                        in: artworkTransitionNamespace)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
                         .font(.subheadline.weight(.medium))
@@ -395,46 +406,20 @@ private struct AirPlayRoutePicker: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-// MARK: - Pull-to-dismiss isolation (batch 21)
-
-/// Holds the pull-down-to-dismiss offset. Batch 21 (item 1): the
-/// drag used to write a @State on PlayerView, so every drag frame
-/// re-evaluated the whole page — including the two UIKit-backed
-/// controls (SystemVolumeSlider, AVRoutePickerView), whose
-/// updateUIView ran per frame; the result was the jerky dismiss
-/// the user reported. The offset now lives in this observable
-/// holder, and the ONLY view that reads it is PullOffsetContainer
-/// below: a drag frame invalidates just that thin wrapper, which
-/// re-applies the offset to its stored, already-built content.
-/// The spring-back on release animates through the same path, and
-/// the ambient background sits inside the content, so background
-/// and page now move together.
-@MainActor
-@Observable
-final class PullDragState {
-    var offset: CGFloat = 0
-}
-
-/// Thin offset wrapper: renders its content unchanged except for
-/// the vertical pull offset. The content is a stored value built
-/// by PlayerView, not a closure re-run here, so offset changes
-/// never rebuild the page tree.
-private struct PullOffsetContainer<Content: View>: View {
-    let state: PullDragState
-    let content: Content
-
-    var body: some View {
-        content
-            .offset(y: state.offset)
-    }
-}
-
 // MARK: - Full player
 
 struct PlayerView: View {
     @Environment(PlayerEngine.self) private var engine
     @Environment(PlaybackSettingsStore.self) private var settingsStore
     @Environment(\.dismiss) private var dismiss
+    /// Batch 22 (item 5): zoom-transition identity, shared with
+    /// the mini player's artwork source (RootTabView owns the
+    /// namespace). The zoom transition is what gives the cover its
+    /// system interactive dismiss — the page shrinks into a rounded
+    /// card over the home page, MeloX-style — so there is no manual
+    /// drag handling left in this file.
+    let artworkTransitionID: String
+    let artworkTransitionNamespace: Namespace.ID
 
     @State private var panel: Panel?
     @State private var showComments = false
@@ -444,9 +429,6 @@ struct PlayerView: View {
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var extractor = CoverColorExtractor()
-    /// Pull-down-to-dismiss drag state (batch 11; batch 21 moved
-    /// the offset into an isolated holder — see PullDragState).
-    @State private var pullDrag = PullDragState()
     /// Cover scale for the MeloX play/pause breathing + start-play
     /// pop (batch 21): 0.74 paused, 1.0 playing, 1.055 mid-pop.
     @State private var coverScale: CGFloat = 0.74
@@ -458,7 +440,7 @@ struct PlayerView: View {
 
     var body: some View {
         NavigationStack {
-            PullOffsetContainer(state: pullDrag, content: pageContent)
+            pageContent
                 .sheet(item: $panel) { panel in
                     switch panel {
                     case .speed: SpeedPanel()
@@ -487,14 +469,27 @@ struct PlayerView: View {
                     extractor.update(track: engine.currentTrack)
                     engine.refreshAvailableQualities()
                 }
+                // Batch 22 (item 4): the player page going away is
+                // one of the two deferred yield points for the
+                // audio session — if playback is already paused,
+                // give audio focus back now (playing is a no-op:
+                // the mini player keeps playing after dismiss).
+                // Sheet presentations do not trigger this: the
+                // page stays in the hierarchy under a sheet.
+                .onDisappear {
+                    engine.deactivateSessionIfPaused()
+                }
         }
     }
 
-    /// The whole page — ambient background + content — built once
-    /// per PlayerView update and handed to PullOffsetContainer as a
-    /// stored value, so pull-drag frames never rebuild it (batch
-    /// 21 item 1). Background and content live in the same stack,
-    /// so the pull offset moves them together.
+    /// The whole page — ambient background + content. Batch 22
+    /// (item 2): the tick-frequency reads (engine.position) live in
+    /// ProgressSectionView, so PlayerView.body is rebuilt only on
+    /// structural or infrequent changes (track, play/pause, queue,
+    /// quality, status), never on a progress tick. Batch 22
+    /// (item 5): no manual offset wrapper any more — dismissal is
+    /// the system zoom transition (see RootTabView), so this view
+    /// is never translated by hand.
     private var pageContent: some View {
         ZStack {
             AmbientBackground(
@@ -506,34 +501,6 @@ struct PlayerView: View {
                 emptyState
             }
         }
-    }
-
-    /// Pull-down-to-dismiss (batch 11): the page is a fullScreenCover,
-    /// which has no interactive dismissal of its own, so a mostly
-    /// vertical downward drag on the cover / queue header pulls the
-    /// whole content down; past the threshold it dismisses, otherwise
-    /// it springs back. The gesture is only attached to the header
-    /// regions, never to the progress bar or the queue list, so
-    /// scrubbing and scrolling are untouched.
-    private var dismissDrag: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard !scrubbing else { return }
-                let dy = value.translation.height
-                let dx = value.translation.width
-                if dy > 0, dy > abs(dx) * 1.4 {
-                    pullDrag.offset = dy
-                }
-            }
-            .onEnded { _ in
-                if pullDrag.offset > 110 {
-                    dismiss()
-                } else {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                        pullDrag.offset = 0
-                    }
-                }
-            }
     }
 
     // MARK: Main page (cover state ⇄ queue state)
@@ -553,6 +520,13 @@ struct PlayerView: View {
         static let horizontalPadding: CGFloat = 32
         /// Grabber strip: 60×5 capsule, 8 top padding, 34 total.
         static let grabberHeight: CGFloat = 34
+        /// Top inset (batch 22 item 1): MeloX's content starts
+        /// ~10pt lower than a NavigationStack's content top —
+        /// its grabber capsule centre sits at 81.3pt, ours at
+        /// 71.5pt without this inset. The zone shrinks by the
+        /// same amount, so the bottom-anchored control block
+        /// does not move.
+        static let topInset: CGFloat = 10
         /// Fixed height of the whole control block:
         /// progress 52 + 19 + transport 82 + 31 + volume 42
         /// + 3 + bottom row 50 = 279.
@@ -583,7 +557,14 @@ struct PlayerView: View {
             let width = geometry.size.width
             let height = geometry.size.height
             let contentWidth = width - Layout.horizontalPadding * 2
-            let zoneHeight = max(0, height - Layout.grabberHeight
+            // Batch 22 (item 1): the zone is the height left after
+            // the grabber, the true 279 + 3 control block and the
+            // MeloX top inset — nothing else. The column now fills
+            // the container exactly, so there is no slack left for
+            // the frame to centre away (the old .frame default
+            // pushed the whole column ~26pt down).
+            let zoneHeight = max(0, height - Layout.topInset
+                                 - Layout.grabberHeight
                                  - Layout.coreHeight - Layout.bottomPadding)
             let side = coverSide(contentWidth: contentWidth,
                                  height: height, zoneHeight: zoneHeight)
@@ -593,7 +574,8 @@ struct PlayerView: View {
                 controlBlock
             }
             .padding(.horizontal, Layout.horizontalPadding)
-            .frame(width: width, height: height)
+            .padding(.top, Layout.topInset)
+            .frame(width: width, height: height, alignment: .top)
         }
     }
 
@@ -605,6 +587,10 @@ struct PlayerView: View {
         return max(120, min(byWidth, byHeight, byZone))
     }
 
+    /// Batch 22 (item 5): the grabber is a tap target now, like
+    /// MeloX's dismissalHandle — the drag itself belongs to the
+    /// system zoom transition, which shrinks the page into a card
+    /// over the home page. No manual gesture here any more.
     private var dragHandle: some View {
         Capsule()
             .fill(Color.white.opacity(0.35))
@@ -613,7 +599,9 @@ struct PlayerView: View {
             .frame(maxWidth: .infinity, minHeight: Layout.grabberHeight,
                    alignment: .top)
             .contentShape(Rectangle())
-            .gesture(dismissDrag)
+            .onTapGesture { dismiss() }
+            .accessibilityLabel("收起播放器")
+            .accessibilityAction { dismiss() }
     }
 
     /// The zone between the grabber and the control block. Normal
@@ -648,21 +636,30 @@ struct PlayerView: View {
     }
 
     /// The fixed-height control block (279 + 3 bottom padding).
-    /// The status line is NOT part of the fixed stack — it floats
-    /// as an overlay above the block, so an error appearing never
+    /// Batch 22 (item 1): the 19/31/3 gaps used to be
+    /// `.padding(.top, …)` swallowed INSIDE the sections' fixed
+    /// `.frame(height:)` — padding is laid out before the frame
+    /// fixes the height, so the gaps never added up: the block
+    /// was really 52+82+42+50+3 = 229, not 279, and the column
+    /// came up 53pt short. The gaps are now real spacers between
+    /// the sections (MeloX's structure), so the block is truly
+    /// 279 + 3 and the zone arithmetic above holds. The status
+    /// line is NOT part of the fixed stack — it floats as an
+    /// overlay above the block, so an error appearing never
     /// shifts the layout.
     private var controlBlock: some View {
         VStack(spacing: 0) {
-            progressSection
+            ProgressSectionView(scrubbing: $scrubbing,
+                                scrubPosition: $scrubPosition)
                 .frame(height: Layout.progressHeight)
+            Color.clear.frame(height: Layout.progressToTransport)
             transportSection
-                .padding(.top, Layout.progressToTransport)
                 .frame(height: Layout.transportHeight)
+            Color.clear.frame(height: Layout.transportToVolume)
             volumeRow
-                .padding(.top, Layout.transportToVolume)
                 .frame(height: Layout.volumeHeight)
+            Color.clear.frame(height: Layout.volumeToBottom)
             bottomBar
-                .padding(.top, Layout.volumeToBottom)
                 .frame(height: Layout.bottomRowHeight)
         }
         .padding(.bottom, Layout.bottomPadding)
@@ -711,7 +708,6 @@ struct PlayerView: View {
                     x: 0, y: engine.isPlaying ? 15 : 8)
             .scaleEffect(coverScale)
             .animation(.smooth(duration: 0.48), value: engine.isPlaying)
-            .gesture(dismissDrag)
             .onAppear {
                 coverScale = engine.isPlaying ? 1 : 0.74
             }
@@ -786,12 +782,6 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             overflowMenu
         }
-        // Batch 21: in the queue state the shared title row is the
-        // page's header surface, so the pull-to-dismiss drag lives
-        // here (the queue list itself has to scroll). In the
-        // normal state the drag stays on the grabber and the cover
-        // only, exactly as before — hence the mask.
-        .gesture(dismissDrag, including: showQueue ? .all : .none)
     }
 
     private var sleepMenuTitle: String {
@@ -893,132 +883,156 @@ struct PlayerView: View {
         .padding(.horizontal, 32)
     }
 
-    private var displayedPosition: Double {
-        scrubbing ? scrubPosition : engine.position
-    }
+    // MARK: Progress section (isolated view — batch 22 item 2)
+    //
+    // This used to be a computed property on PlayerView, evaluated
+    // inline inside PlayerView.body — which meant every 0.5s
+    // engine progress tick (PlayerEngine's periodic time observer)
+    // re-evaluated the WHOLE page tree and rebuilt the
+    // PullOffsetContainer above it, so the batch-21 "drag frames
+    // only invalidate a thin wrapper" isolation did not hold in
+    // practice: tick rebuilds and drag frames interleaved on the
+    // main thread and the layer position updated in bursts. As a
+    // genuine struct view, the tick subscription lives HERE now:
+    // PlayerView.body no longer reads engine.position at all, so
+    // a tick re-renders only this small subtree, and a drag frame
+    // invalidates only PullOffsetContainer (whose content is a
+    // stable value). The scrub state still lives in PlayerView
+    // and arrives as bindings — scrubbing is a user gesture, not
+    // a tick, so it does not reintroduce the churn.
+    private struct ProgressSectionView: View {
+        @Environment(PlayerEngine.self) private var engine
+        @Environment(PlaybackSettingsStore.self) private var settingsStore
+        @Binding var scrubbing: Bool
+        @Binding var scrubPosition: Double
 
-    private var progressFraction: Double {
-        guard engine.duration > 0 else { return 0 }
-        return min(1, max(0, displayedPosition / engine.duration))
-    }
+        private var displayedPosition: Double {
+            scrubbing ? scrubPosition : engine.position
+        }
 
-    private var remainingTime: Double {
-        max(0, engine.duration - displayedPosition)
-    }
+        private var progressFraction: Double {
+            guard engine.duration > 0 else { return 0 }
+            return min(1, max(0, displayedPosition / engine.duration))
+        }
 
-    private var progressSection: some View {
-        VStack(spacing: 6) {
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.28))
-                        .frame(height: scrubbing ? 7 : 5)
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: geometry.size.width * progressFraction,
-                               height: scrubbing ? 7 : 5)
-                    if scrubbing {
-                        Circle()
+        private var remainingTime: Double {
+            max(0, engine.duration - displayedPosition)
+        }
+
+        var body: some View {
+            VStack(spacing: 6) {
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.28))
+                            .frame(height: scrubbing ? 7 : 5)
+                        Capsule()
                             .fill(Color.white)
-                            .frame(width: 13, height: 13)
-                            .offset(x: geometry.size.width * progressFraction - 6.5)
-                    }
-                }
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            scrubbing = true
-                            let ratio = min(1, max(0, value.location.x / geometry.size.width))
-                            scrubPosition = ratio * max(engine.duration, 1)
+                            .frame(width: geometry.size.width * progressFraction,
+                                   height: scrubbing ? 7 : 5)
+                        if scrubbing {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 13, height: 13)
+                                .offset(x: geometry.size.width * progressFraction - 6.5)
                         }
-                        .onEnded { _ in
-                            engine.seek(to: scrubPosition)
-                            scrubbing = false
-                        })
-            }
-            .frame(height: 22)
-            HStack(alignment: .center) {
-                Text(formatPlaybackTime(displayedPosition))
-                Spacer()
-                centerBadge
-                Spacer()
-                Text("-" + formatPlaybackTime(remainingTime))
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.75))
-        }
-    }
-
-    /// The centre slot under the progress bar holds only the quality
-    /// badge (batch 11: the sleep-timer countdown capsule that used to
-    /// alternate here was removed by user decision — timer state lives
-    /// in the "···" menu). Batch 13: the badge itself is a native
-    /// SwiftUI Menu — the same pop-up menu style as the title row's
-    /// "···" menu — instead of the batch-11 custom QualityPanel sheet.
-    /// Items are 自动 plus the tiers the current track actually
-    /// offers; the inline Picker gives the current preference the
-    /// system checkmark, and picking a row runs the batch-11 switch
-    /// path (persist preference + re-resolve at the current position,
-    /// see PlayerEngine.setPreferredQuality). The badge appears once
-    /// the current track's stream has been resolved.
-    @ViewBuilder
-    private var centerBadge: some View {
-        if let quality = engine.currentQuality {
-            Menu {
-                Picker("音质", selection: qualitySelection) {
-                    Text("自动（最佳可用）")
-                        .tag(Optional<String>.none)
-                    ForEach(qualityMenuTiers, id: \.self) { tier in
-                        Text(xmlyQualityDetail(tier))
-                            .tag(Optional<String>.some(tier))
                     }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                scrubbing = true
+                                let ratio = min(1, max(0, value.location.x / geometry.size.width))
+                                scrubPosition = ratio * max(engine.duration, 1)
+                            }
+                            .onEnded { _ in
+                                engine.seek(to: scrubPosition)
+                                scrubbing = false
+                            })
                 }
-                .pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "waveform")
-                        .font(.caption2.weight(.semibold))
-                    Text(xmlyQualityLabel(quality))
-                        .font(.caption2.weight(.medium))
+                .frame(height: 22)
+                HStack(alignment: .center) {
+                    Text(formatPlaybackTime(displayedPosition))
+                    Spacer()
+                    centerBadge
+                    Spacer()
+                    Text("-" + formatPlaybackTime(remainingTime))
                 }
-                .foregroundStyle(.white.opacity(0.88))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .glassEffect(.regular, in: Capsule())
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.75))
             }
-            .accessibilityLabel("音质：\(xmlyQualityLabel(quality))，点击切换")
         }
-    }
 
-    /// Menu selection for the quality badge: reads the persisted
-    /// preference, writes through the engine so a change re-resolves
-    /// the playing track immediately (batch 11 semantics).
-    private var qualitySelection: Binding<String?> {
-        Binding(
-            get: { settingsStore.global.preferredQuality },
-            set: { engine.setPreferredQuality($0) })
-    }
-
-    /// The tiers the quality menu lists. Batch 14: the client's list
-    /// is now same-source with playback (see XmlyClient), and as a
-    /// floor the tier actually playing is always present — if the
-    /// fetch raced or failed, the menu still offers 自动 plus the
-    /// current tier instead of collapsing to 自动 alone.
-    private var qualityMenuTiers: [String] {
-        var tiers = engine.availableQualities
-        if let current = engine.currentQuality, !tiers.contains(current) {
-            tiers.append(current)
-            tiers.sort { qualityTierRank($0) < qualityTierRank($1) }
+        /// The centre slot under the progress bar holds only the quality
+        /// badge (batch 11: the sleep-timer countdown capsule that used to
+        /// alternate here was removed by user decision — timer state lives
+        /// in the "···" menu). Batch 13: the badge itself is a native
+        /// SwiftUI Menu — the same pop-up menu style as the title row's
+        /// "···" menu — instead of the batch-11 custom QualityPanel sheet.
+        /// Items are 自动 plus the tiers the current track actually
+        /// offers; the inline Picker gives the current preference the
+        /// system checkmark, and picking a row runs the batch-11 switch
+        /// path (persist preference + re-resolve at the current position,
+        /// see PlayerEngine.setPreferredQuality). The badge appears once
+        /// the current track's stream has been resolved.
+        @ViewBuilder
+        private var centerBadge: some View {
+            if let quality = engine.currentQuality {
+                Menu {
+                    Picker("音质", selection: qualitySelection) {
+                        Text("自动（最佳可用）")
+                            .tag(Optional<String>.none)
+                        ForEach(qualityMenuTiers, id: \.self) { tier in
+                            Text(xmlyQualityDetail(tier))
+                                .tag(Optional<String>.some(tier))
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "waveform")
+                            .font(.caption2.weight(.semibold))
+                        Text(xmlyQualityLabel(quality))
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .glassEffect(.regular, in: Capsule())
+                }
+                .accessibilityLabel("音质：\(xmlyQualityLabel(quality))，点击切换")
+            }
         }
-        return tiers
-    }
 
-    /// Canonical best-first order, mirroring XmlyClient.qualities.
-    private func qualityTierRank(_ quality: String) -> Int {
-        ["m4a_128", "m4a_64", "mp3_64", "mp3_32", "m4a_24"]
-            .firstIndex(of: quality) ?? Int.max
+        /// Menu selection for the quality badge: reads the persisted
+        /// preference, writes through the engine so a change re-resolves
+        /// the playing track immediately (batch 11 semantics).
+        private var qualitySelection: Binding<String?> {
+            Binding(
+                get: { settingsStore.global.preferredQuality },
+                set: { engine.setPreferredQuality($0) })
+        }
+
+        /// The tiers the quality menu lists. Batch 14: the client's list
+        /// is now same-source with playback (see XmlyClient), and as a
+        /// floor the tier actually playing is always present — if the
+        /// fetch raced or failed, the menu still offers 自动 plus the
+        /// current tier instead of collapsing to 自动 alone.
+        private var qualityMenuTiers: [String] {
+            var tiers = engine.availableQualities
+            if let current = engine.currentQuality, !tiers.contains(current) {
+                tiers.append(current)
+                tiers.sort { qualityTierRank($0) < qualityTierRank($1) }
+            }
+            return tiers
+        }
+
+        /// Canonical best-first order, mirroring XmlyClient.qualities.
+        private func qualityTierRank(_ quality: String) -> Int {
+            ["m4a_128", "m4a_64", "mp3_64", "mp3_32", "m4a_24"]
+                .firstIndex(of: quality) ?? Int.max
+        }
     }
 
     /// Batch 11: exactly three transport keys, MeloX layout — the

@@ -249,6 +249,19 @@ struct LibraryView: View {
                     } label: {
                         accountButtonLabel
                     }
+                    // Batch 22 item 3: the toolbar's glass capsule
+                    // is a FIXED-HEIGHT horizontal pill — enlarging
+                    // the label to 44pt in batch 21 only widened
+                    // it (57pt) while the photo was squeezed to the
+                    // capsule height (~35pt), so the button came out
+                    // as a horizontal ellipse. .plain opts this
+                    // button out of the glass style entirely, so the
+                    // 44x44 circular label below survives as a true
+                    // circle; the explicit frame + contentShape keep
+                    // the tap target circular too.
+                    .buttonStyle(.plain)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
                     .accessibilityLabel(
                         accountStore.isLoggedIn
                             ? (accountStore.profile?.nickname ?? "账号")
@@ -296,12 +309,12 @@ struct LibraryView: View {
     /// Toolbar account entry (batch 15 on HomeView, moved here in
     /// batch 21): once the profile has been fetched and carries
     /// avatar candidates, the entry is the user's own round avatar
-    /// — at 44pt since batch 21, so the image fills the toolbar
-    /// button's glass circle instead of floating inside it at 32pt
-    /// with a white ring (AvatarImageView's image is scaledToFill,
-    /// so the bigger frame simply fills). Before that — logged out,
-    /// or logged in with no profile / no avatar on the account —
-    /// it keeps the generic person-symbol label.
+    /// at 44pt. Batch 22: the button is .plain (see the ToolbarItem
+    /// above) so no glass capsule is drawn — the 44x44 circle is
+    /// the button itself, not a photo floating inside a horizontal
+    /// pill. Before that — logged out, or logged in with no profile
+    /// / no avatar on the account — it keeps the generic
+    /// person-symbol label.
     @ViewBuilder
     private var accountButtonLabel: some View {
         if accountStore.isLoggedIn,

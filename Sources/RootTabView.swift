@@ -17,6 +17,12 @@ struct RootTabView: View {
     @State private var playerEngine: PlayerEngine
     @State private var selectedTab = 0
     @State private var showPlayer = false
+    /// Batch 22 (item 5): zoom-transition identity shared by the
+    /// mini player's artwork (source) and the full player (see
+    /// fullScreenCover below) — the same pair MeloX wires in
+    /// ContentView (playerTransitionID / playerTransitionNamespace).
+    @Namespace private var playerTransitionNamespace
+    private let playerTransitionID = "xmgo-player"
 
     init() {
         let store = AccountStore()
@@ -55,7 +61,10 @@ struct RootTabView: View {
         .environmentObject(accountStore)
         .tabViewBottomAccessory {
             if playerEngine.hasCurrentTrack {
-                MiniPlayerView { showPlayer = true }
+                MiniPlayerView(
+                    artworkTransitionID: playerTransitionID,
+                    artworkTransitionNamespace: playerTransitionNamespace
+                ) { showPlayer = true }
             }
         }
         // xmgo://player deep link presents the player, like a
@@ -63,9 +72,17 @@ struct RootTabView: View {
         // the activity is gone since batch 12, the link stays.)
         // Batch 11: presentation is a full-screen cover (was a sheet)
         // so the ambient background reaches every screen edge, MeloX
-        // style; dismissal is the player's own pull-down gesture.
-        // Both open paths (MiniPlayer tap above, this deep link) funnel
-        // through showPlayer and therefore share the full-screen cover.
+        // style. Batch 22 (item 5): dismissal is the system zoom
+        // transition, not a manual drag — the cover's content gets
+        // .navigationTransition(.zoom) against the mini player's
+        // artwork source, so a downward drag shrinks the page into
+        // a rounded card over the home page (and tapping the player's
+        // grabber dismisses the same way, like MeloX's
+        // dismissalHandle); .presentationBackground(.clear) lets the
+        // home page show through around the shrinking card instead
+        // of an opaque backdrop. Both open paths (MiniPlayer tap
+        // above, this deep link) funnel through showPlayer and
+        // therefore share the full-screen cover.
         .onReceive(NotificationCenter.default.publisher(for: .xmgoOpenPlayer)) { _ in
             if playerEngine.hasCurrentTrack { showPlayer = true }
         }
@@ -76,11 +93,18 @@ struct RootTabView: View {
             playerEngine.restoreLastSession()
         }
         .fullScreenCover(isPresented: $showPlayer) {
-            PlayerView()
+            PlayerView(
+                artworkTransitionID: playerTransitionID,
+                artworkTransitionNamespace: playerTransitionNamespace
+            )
                 .environment(playerEngine)
                 .environment(settingsStore)
                 .environment(services)
                 .environmentObject(accountStore)
+                .presentationBackground(.clear)
+                .navigationTransition(.zoom(
+                    sourceID: playerTransitionID,
+                    in: playerTransitionNamespace))
         }
     }
 }
