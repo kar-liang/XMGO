@@ -29,6 +29,18 @@ final class NowPlayingController {
     private let commandCenter = MPRemoteCommandCenter.shared()
     private var configured = false
     private var artworkTrackId: String?
+    // Batch 26 (item 6): the artwork fetched for artworkTrackId,
+    // kept in our own memory. update() used to read the artwork back
+    // from infoCenter.nowPlayingInfo — once the system drops it from
+    // its snapshot (observed right after a pause), the read-back
+    // returns nil and every later update re-posts an artwork-less
+    // dict, while artworkTrackId already equals the track so no
+    // reload is ever triggered: the cover is lost permanently.
+    // The cache is the only source update() trusts now; it is
+    // cleared whenever a load for a different track starts and in
+    // clear(), so a non-nil cachedArtwork always belongs to
+    // artworkTrackId.
+    private var cachedArtwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
 
     // MARK: Command registration
@@ -130,10 +142,12 @@ final class NowPlayingController {
         if duration.isFinite, duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         }
-        // Keep any artwork already fetched for this track; fetch otherwise.
-        if artworkTrackId == track.id,
-           let existing = infoCenter.nowPlayingInfo?[MPMediaItemPropertyArtwork] {
-            info[MPMediaItemPropertyArtwork] = existing
+        // Keep any artwork already fetched for this track, from our
+        // own cache (see cachedArtwork). Never read it back from
+        // infoCenter: the system may drop it from its snapshot, and
+        // one failed read-back would permanently lose the cover.
+        if artworkTrackId == track.id, let cachedArtwork {
+            info[MPMediaItemPropertyArtwork] = cachedArtwork
         }
         infoCenter.nowPlayingInfo = info
         // Batch 14: keep the system playback state in lockstep with
@@ -147,6 +161,7 @@ final class NowPlayingController {
     func clear() {
         artworkTask?.cancel()
         artworkTrackId = nil
+        cachedArtwork = nil
         infoCenter.nowPlayingInfo = nil
         // Batch 14: a stopped player must say so — with no track the
         // system should no longer route the island / lock screen here.
@@ -161,6 +176,11 @@ final class NowPlayingController {
     private func loadArtwork(for track: Track) {
         artworkTask?.cancel()
         artworkTrackId = track.id
+        // A load for a new track invalidates the previous track's
+        // cached artwork: from here on, cachedArtwork may only ever
+        // belong to artworkTrackId, so update() can attach it
+        // unconditionally when the ids match.
+        cachedArtwork = nil
         guard let url = track.coverUrl else { return }
         let trackId = track.id
         artworkTask = Task { [weak self] in
@@ -168,8 +188,12 @@ final class NowPlayingController {
                   let image = UIImage(data: data) else { return }
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             await MainActor.run { [weak self] in
-                guard let self, self.artworkTrackId == trackId,
-                      var info = self.infoCenter.nowPlayingInfo else { return }
+                guard let self, self.artworkTrackId == trackId else { return }
+                // Cache first, then post: even if nowPlayingInfo is
+                // nil right now, the next update() re-attaches the
+                // cached artwork instead of losing it.
+                self.cachedArtwork = artwork
+                guard var info = self.infoCenter.nowPlayingInfo else { return }
                 info[MPMediaItemPropertyArtwork] = artwork
                 self.infoCenter.nowPlayingInfo = info
             }

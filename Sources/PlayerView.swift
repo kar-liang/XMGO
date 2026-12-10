@@ -325,6 +325,11 @@ private final class SystemVolumeSliderView: UIView {
     private let routeView = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     private var volumeObservation: NSKeyValueObservation?
     private var isDragging = false
+    /// Batch 26 (item 5): the engine, so the first touch on the
+    /// slider can activate the audio session before the first
+    /// write (see activateSessionForVolume). Weak: the engine
+    /// outlives this view and never references it back.
+    weak var engine: PlayerEngine?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -368,23 +373,74 @@ private final class SystemVolumeSliderView: UIView {
         routeView.frame = bounds
     }
 
+    /// Last value the user wrote by dragging. After a drag ends,
+    /// AVAudioSession.outputVolume can still report the pre-drag
+    /// value for a while (the MPVolumeView write propagates
+    /// asynchronously), and an immediate syncFromSystem() would snap
+    /// the thumb back to the old value — the batch 26 item 4 bug:
+    /// 30fps frame analysis shows the thumb follows the finger
+    /// smoothly, then jumps back within one frame of release and
+    /// never recovers, because the KVO callbacks fired during the
+    /// drag were all discarded by the isDragging guard and no later
+    /// callback corrects the stale snap-back.
+    private var lastWrittenVolume: Float?
+    /// Until when post-drag system reads are distrusted.
+    private var settleUntil: Date?
+
     /// Hardware buttons / Control Centre moved the volume: follow,
-    /// unless the user is mid-drag on this very slider.
+    /// unless the user is mid-drag on this very slider, or the
+    /// system value has not yet caught up with the user's last drag.
     private func syncFromSystem() {
         guard !isDragging else { return }
         let value = AVAudioSession.sharedInstance().outputVolume
+        if let last = lastWrittenVolume {
+            if abs(value - last) > 0.02 {
+                // System hasn't converged to the dragged value yet.
+                // Inside the post-drag grace window the read is
+                // stale: ignore it. After the window, trust the
+                // system (the write may have failed).
+                if let until = settleUntil, Date() < until { return }
+                lastWrittenVolume = nil
+                settleUntil = nil
+            } else {
+                // Converged: the drag is confirmed; clear the guard.
+                lastWrittenVolume = nil
+                settleUntil = nil
+            }
+        }
         if abs(slider.value - value) > 0.001 { slider.value = value }
     }
 
     @objc private func sliderValueChanged() {
+        // Batch 26 (item 5): belt-and-braces — the session is
+        // normally already live from sliderDragBegan, but a value
+        // change without a preceding touchDown (e.g. an
+        // accessibility/trackpad path) must not write into a
+        // never-activated session either. No-op once active.
+        engine?.activateSessionForVolume()
+        lastWrittenVolume = slider.value
         setSystemVolume(slider.value)
     }
 
-    @objc private func sliderDragBegan() { isDragging = true }
+    @objc private func sliderDragBegan() {
+        // Batch 26 (item 5): first touch on the slider — activate
+        // the audio session BEFORE the first write. On a cold
+        // start the session has never been active, and the
+        // MPVolumeView write silently does nothing in that state.
+        engine?.activateSessionForVolume()
+        isDragging = true
+    }
 
     @objc private func sliderDragEnded() {
         isDragging = false
-        syncFromSystem()
+        // Do NOT sync from system here: outputVolume may still be
+        // the pre-drag value, and that stale read is what snapped
+        // the thumb back. The slider already shows the last written
+        // value; settle by re-reading once the grace window ends.
+        settleUntil = Date().addingTimeInterval(1.0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.syncFromSystem()
+        }
     }
 
     private func setSystemVolume(_ value: Float) {
@@ -396,8 +452,14 @@ private final class SystemVolumeSliderView: UIView {
 }
 
 private struct SystemVolumeSlider: UIViewRepresentable {
+    /// Batch 26 (item 5): the engine, handed to the view so the
+    /// first touch on the slider can activate the audio session.
+    let engine: PlayerEngine
+
     func makeUIView(context: Context) -> SystemVolumeSliderView {
-        SystemVolumeSliderView(frame: .zero)
+        let view = SystemVolumeSliderView(frame: .zero)
+        view.engine = engine
+        return view
     }
 
     func updateUIView(_ uiView: SystemVolumeSliderView, context: Context) {}
@@ -1285,7 +1347,7 @@ struct PlayerView: View {
             Image(systemName: "speaker.fill")
                 .font(.system(size: 14))
                 .frame(width: 22, height: 30)
-            SystemVolumeSlider()
+            SystemVolumeSlider(engine: engine)
                 .frame(height: 30)
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 18))

@@ -541,7 +541,22 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 - [ ] 回归项：专辑内搜索、评价、左滑评论、排序/订阅切换、
       下拉刷新、从专辑页起播与队列跨页补全均与此前一致。
 
-## 第二十五批（0.5.4，已修待真机验）：杀后台重开后每个页面都重新加载数据
+## 第二十六批（0.5.5，已修待真机验）：0.5.4 真机反馈三项
+
+- 6. 暂停后从控制中心继续播放，封面图没了（Yuan 2026-12-10 13:36，附录屏）：暂停时控制中心媒体卡片有封面；一点播放，封面立刻消失，灵动岛与控制中心、展开的播放页都没了，之后一直不回来。现有 NowPlayingController.update() 里有保封面逻辑（artworkTrackId 一致时从 infoCenter.nowPlayingInfo 读回已取的 artwork 再贴回去），但读回是脆弱环节：一旦某次读回拿不到 artwork，后续每次 update 都发无封面的 info，且 artworkTrackId 已等于当前集、不会再触发 loadArtwork，封面永久丢失。修法：把取到的 MPMediaItemArtwork 自己缓存在内存里（按 track id），update 一律用缓存的图，不再依赖从 infoCenter 读回；缓存的图在、就不重新下载。 **已修（0.5.5，本地未推）：NowPlayingController 新增 cachedArtwork 内存缓存；update 一律贴缓存的图，旧的读回写法已删；loadArtwork 完成时先写缓存再贴 info、切歌时先清缓存、clear() 同步清缓存。逐帧确认封面实际是暂停后约 0.5 秒（下一次定时更新）丢的，恢复播放只是让丢失不可逆。**
+
+- 5. 音量条 bug 只在特定情况出现（Yuan 2026-12-10 13:15）：第一次打开 App、进播放页、暂停状态下调音量必现弹回；先播放再暂停就正常。说明与音频会话是否激活过有关：首次打开未播过，会话从未激活，outputVolume 不跟系统音量走、KVO 也不触发，条目 4 的 1 秒收敛兜底（宽限期后信任系统）在这态下仍会读回旧值。修法：用户一碰音量条就先激活会话（只在此时激活，不打断其他 App 的音频；不要在进播放页时无条件激活），再走写入；收敛逻辑保留。 **已修（0.5.5，本地未推）：PlayerEngine 新增公开方法 activateSessionForVolume()（只做 setCategory + setActive，不碰 player、不开始播放）；SystemVolumeSlider 接 engine（弱引用），sliderDragBegan 与 sliderValueChanged 里先激活再写；条目 4 的收敛逻辑保留配合。**
+
+- 4. 播放页音量条滑动后弹回原位（Yuan 2026-12-10 12:59，附录屏）：拖音量滑杆时拇指跟过去又弹回原位，反复如此；但下拉控制中心看音量其实已经调成功了。现有实现：自绘 UISlider（SystemVolumeSliderView），读靠 AVAudioSession.outputVolume KVO，写靠隐藏 MPVolumeView 内部 UISlider；KVO 回调里 syncFromSystem 有 isDragging 保护，updateUIView 为空。疑点：写成功后 KVO 回调时机与拖拽保护的竞态（拖拽中 KVO 被丢弃、松手时读到的 outputVolume 仍是旧值），或拖拽提前结束导致保护失效。修法：让拖拽中的本地值说了算，KVO 只在非拖拽且值已确认时同步；以录屏逐帧为准。 **已修（0.5.5，本地未推）：逐帧确认弹回发生在松手瞬间（1 帧内跳回旧值 0.33，之后不再恢复）——松手时 syncFromSystem() 立即读 outputVolume，但写是异步传播、读到的仍是旧值，且拖拽中 KVO 全被丢弃、之后无回调纠正。修法：新增 lastWrittenVolume（记最后写入值）+ settleUntil（松手后 1.0s 宽限期）；sliderDragEnded 不再立即同步，1.0s 后再读系统值收敛；宽限期内与写入值差 >0.02 的系统读数视为过期忽略。**
+
+- 1. 底栏「我的」头像是全黑圆形（Yuan 2026-12-10 12:55 截图）：预渲染的图本身没问题，问题是 tab 栏把 label 图标的 UIImage 当模板图渲染（未选中态 tint 黑色），整张照片被压成黑色剪影——SwiftUI 的 .renderingMode(.original) 没能带进 UITabBarItem。修法：renderTabAvatar 返回的图片直接 bake `.withRenderingMode(.alwaysOriginal)`（UIKit 层面的做法，tab 栏认这个）。 **已修（0.5.5，本地未推）：renderTabAvatar return 前加 .withRenderingMode(.alwaysOriginal)。**
+- 2. 主题色未全局生效（Yuan 2026-12-10 12:56 两张截图）：历史页进度条、底部 tab 选中态、定时关闭选项仍是蓝色。已查明：AccentColor.colorset 已编进 Assets.car（包里有），但 project.yml 只设了 ASSETCATALOG_COMPILER_APPICON_NAME，没有 ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME——XcodeGen 不会自动把 AccentColor 设为全局 accent，系统仍用默认蓝。修法：project.yml 加该 build setting（正道）+ App 入口根视图加 .tint(Color("AccentColor"))（双保险）。 **已修（0.5.5，本地未推）：project.yml targets.XMGO.settings.base 加 ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor；XMGOApp.swift 根视图加 .tint(Color("AccentColor"))。**
+- 3. 「我的」页右上角头像圆框改主题色（Yuan 2026-12-10 12:55）：灰框不明显，改用主题色（.accentColor，待条目 2 修好后即为橙色 #E9552D），线宽保持 1pt。 **已修（0.5.5，本地未推）：圆框改 Color.accentColor。**
+
+## 第二十五批（0.5.4，已出包待真机验）
+- 真机验证（Yuan 2026-12-10 12:55）：① 队列展开收起正常 ✅；② 底栏「我的」是全黑圆形图标 ✗（应为全彩头像）；③ 主题色未全局生效 ✗（历史页进度条、底部 tab、定时关闭选项仍是蓝色）；④ 磁盘缓存正常 ✅；⑤ AirPlay 回到底部中间 ✅；⑥ 灰框加上了但不明显，改用主题色；⑦ 历史反馈正常 ✅。②③⑥ 见第二十六批。：杀后台重开后每个页面都重新加载数据
+
+- v0.5.4-87 已交付（2026-12-10 12:47）：IPA 1,596,738 字节，SHA256 `ef379fd291f1189ecd2bd557875019307e45513a3e0aa5b9eb8fc88107062df9`；解包核验：版本 0.5.4、build 87、显示名「喜马 Lite」、Bundle ID com.karliang.xmgo、后台音频 audio、无 PlugIns。构建 #87 一次成功。
 
 - 4. 历史页点章节继续播放无视觉反馈（Yuan 2026-12-10 12:10）：行是 .buttonStyle(.plain) 的 Button（按下无高亮），点后 resume() 要先跑 locateTrack 再逐页拉目录（深集可能多页），这几秒内 UI 没有任何变化，不知道点上没有。修法：点下立即置 pending 态——该行行内显示菊花/变灰，播上或失败后清除；失败时给明确提示。 **已修（0.5.4，本地未推）：@State pendingTrackId + resumeTask；点下瞬间置 pending，行内最右端出现系统标准 ProgressView（默认尺寸，苹果标准转圈，无自定义动画），整行 opacity 0.6 变灰；resume() 各出口 defer 清除（只清本集）；失败用既有 statusText 提示；同集连点忽略、切集取消旧任务。**
 
@@ -553,7 +568,7 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 - 根因：首页 HomeFeedStore、「我的」LibraryStore、专辑页 AlbumCacheStore 全是进程级内存缓存（@Observable 类，无任何 FileManager/UserDefaults 磁盘落盘），杀进程后数据全丢，冷启动只能重新拉网。AccountStore 的登录态走 Keychain/UserDefaults 所以还在。
 - 修法方向：把三处缓存快照落盘（Caches 目录 JSON，带过期时间），冷启动先秒显旧数据、后台静默刷新（stale-while-revalidate）；下拉刷新仍强制重拉。范围：首页推荐流、我的订阅/历史/关注主播、专辑页快照（含目录第一页与订阅态）。 **已修（0.5.4，本地未推）：新增 Sources/DiskCache.swift（Caches/xmgo-disk-cache/<key>.json，信封带写入时间，损坏/过期静默丢弃）；Models 相关类型加 Codable；HomeFeedStore、LibraryStore 三段、AlbumCacheStore（LRU 5 写穿磁盘）接入；TTL：首页/订阅 6h、历史 1h、关注主播 12h、专辑 7 天；个人快照 key 含 identity sha256，登出/换号删旧账号快照；登录凭据/播放状态/队列/倍速未持久化。**
 
-## 第二十四批（0.5.3，已修待真机验）：底栏「我的」头像把 tab 撑成大蓝块
+## 第二十四批（0.5.3，已并入 0.5.4 出包）：底栏「我的」头像把 tab 撑成大蓝块
 
 - 2. 主题色改成启动图橙色（Yuan 2026-12-10 12:03）：启动图取色，90% 像素为同一橙色，取样均值 #E9552D（与现有 SplashOrange #EA552D 基本同一色）。修法：Assets.xcassets 新增 AccentColor.colorset（#E9552D），App 全局 accent 由系统蓝变橙；专辑页一处写死 .blue 一并改走 accent。 **已修（0.5.3，本地未推）：新增 Assets.xcassets/AccentColor.colorset（#E9552D，sRGB 0.914/0.333/0.176），XcodeGen 收录整个 xcassets 目录故无需改 project.yml；AlbumView:610 的 .tint(.blue) 改走 .accentColor；全仓写死蓝色已清零（PlayerView:205 的深灰 fallback 未动）。**
 

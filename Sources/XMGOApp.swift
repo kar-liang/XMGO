@@ -61,6 +61,14 @@ struct XMGOApp: App {
                     showSplash = false
                 }
             }
+            // Batch 26: belt-and-braces for the brand accent. The
+            // build setting ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME
+            // (project.yml) is the canonical declaration, but 0.5.4
+            // shipped with the accent still system blue, so the root
+            // view also forces the tint explicitly. Every
+            // .accentColor / default-tint use site then resolves to
+            // the splash orange #E9552D without touching any of them.
+            .tint(Color("AccentColor"))
         }
     }
 }

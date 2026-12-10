@@ -1035,6 +1035,33 @@ final class PlayerEngine {
         player.playImmediately(atRate: Float(effectiveSpeed))
     }
 
+    /// Batch 26 (item 5): activate the audio session for a volume
+    /// drag, without starting playback. On a cold start the player
+    /// page opens paused and the session has never been activated;
+    /// in that state the MPVolumeView-backed volume write silently
+    /// does nothing (outputVolume never moves, KVO never fires),
+    /// so the thumb snaps back even with the item 4 settle logic —
+    /// the 1s grace window ends up trusting a system value that
+    /// was never written. The slider calls this on first touch, so
+    /// the session is live before the first write — and only then,
+    /// so merely opening the player page never interrupts other
+    /// apps' audio. Failures are silent: the write below simply
+    /// won't take effect, and the settle logic keeps the thumb put.
+    /// Does not touch playback state; the deferred yield in
+    /// deactivateSessionIfPaused() still applies on disappear /
+    /// backgrounding.
+    func activateSessionForVolume() {
+        guard !interrupted, !sessionActive else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+            sessionActive = true
+        } catch {
+            // Silent: a volume drag must never surface an error.
+        }
+    }
+
     /// Batch 22 (item 4): yield the audio session, but only when
     /// playback is paused. The session is deliberately kept active
     /// across pause() so the MPVolumeView-backed volume slider

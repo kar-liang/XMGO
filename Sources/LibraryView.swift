@@ -439,7 +439,7 @@ struct LibraryView: View {
             AvatarImageView(urls: candidates)
                 .frame(width: 44, height: 44)
                 .clipShape(Circle())
-                .overlay(Circle().stroke(Color.black.opacity(0.12), lineWidth: 1))
+                .overlay(Circle().stroke(Color.accentColor, lineWidth: 1))
                 .contentShape(Circle())
         } else {
             Label(

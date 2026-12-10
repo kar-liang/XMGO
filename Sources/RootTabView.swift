@@ -155,7 +155,12 @@ struct RootTabView: View {
 /// iPhone 16 Pro Max), aspect-fill cropped into a circle, so the
 /// tab stays its normal width. No white ring: WeChat's tab avatar
 /// is a bare circle, and a ring would read as a border inside the
-/// selected pill.
+/// selected pill. Batch 26: the returned image bakes in
+/// `.withRenderingMode(.alwaysOriginal)` — the tab bar renders a
+/// tab icon's UIImage as a template image (unselected tint black,
+/// i.e. a solid black silhouette of the photo) and SwiftUI's
+/// `.renderingMode(.original)` on the Image does not survive into
+/// UITabBarItem; only the UIImage's own rendering mode is honoured.
 private func renderTabAvatar(from source: UIImage) -> UIImage {
     let side: CGFloat = 28
     let size = CGSize(width: side, height: side)
@@ -175,7 +180,7 @@ private func renderTabAvatar(from source: UIImage) -> UIImage {
             x: (size.width - w) / 2,
             y: (size.height - h) / 2,
             width: w, height: h))
-    }
+    }.withRenderingMode(.alwaysOriginal)
 }
 
 #Preview {
