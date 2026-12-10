@@ -7,6 +7,14 @@ import Foundation
 /// them after the channel sections; every per-row failure is
 /// swallowed — a bad row is skipped, never an error. All requests
 /// are sequential, never parallel (rate-limit safety).
+/// @MainActor: AppServices is @MainActor-isolated, so its
+/// browse()/ranking() accessors cannot be called from a plain
+/// non-isolated context — the 0.5.9 build failed on exactly that
+/// (3 errors, HomeExtraSections.swift:23/78/79). These helpers
+/// are only ever called from HomeFeedStore.load(), which is
+/// already @MainActor, so isolating the enum changes no
+/// behaviour.
+@MainActor
 enum HomeExtraSections {
 
     /// Category-hot rows: one row per top-level browse category,

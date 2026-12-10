@@ -551,7 +551,7 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 
 ## 第三十批（0.5.9，已推送待构建）：首页加更多行（Yuan 2026-12-10 16:19）。首页接口默认流本身只有热播榜、精彩推荐两行（已核对原版，只处理 pageTab / rankingLists / feedStream / contentPool 四种模块，无漏掉的分区），更多行从别的接口拿：
 - 频道合并（已做，本地未推）：HomeFeedStore.load() 默认频道先上屏，再顺序拉其余频道 home(pageId:)，分区逐个追加，标题加「频道名 · 分区名」前缀区分同名分区；单频道失败静默跳过；快照写合并后的完整内容。只改 HomeView.swift。
-- 分类热门、更多榜单（已做，本地未推）：榜单 rankTabs/rankElements 已移植进 XmlyDiscovery.swift（模型在 Models.swift），新建 HomeExtraSections.swift 两个 helper——分类热门（browse.categories + albums sort 3 最多播放，前 5 个分类、一行一个分类名）、更多榜单（已移植的 XmlyRanking.hot()，一行一个分类热榜，最多 5 行，丢弃回退到全站榜的重复行）；rankTabs/rankElements 未用于首页行（上游首页榜单行本身就是 hot()，前者是发现页榜单浏览器用的，留待以后）。HomeFeedStore.load() 已接线：频道分区后追加两类行、按标题去重、快照写合并后的完整内容。
+- 分类热门、更多榜单（已做，本地未推）：榜单 rankTabs/rankElements 已移植进 XmlyDiscovery.swift（模型在 Models.swift），新建 HomeExtraSections.swift 两个 helper——分类热门（browse.categories + albums sort 3 最多播放，前 5 个分类、一行一个分类名）、更多榜单（已移植的 XmlyRanking.hot()，一行一个分类热榜，最多 5 行，丢弃回退到全站榜的重复行）；rankTabs/rankElements 未用于首页行（上游首页榜单行本身就是 hot()，前者是发现页榜单浏览器用的，留待以后）。HomeFeedStore.load() 已接线：频道分区后追加两类行、按标题去重、快照写合并后的完整内容。 **构建修（2026-12-10 17:48）：0.5.9 第 3 次尝试 1 分 08 秒真编译失败，3 条错误全在 HomeExtraSections.swift（:23/:78/:79 调 services.browse()/ranking()），AppServices 是 @MainActor，普通 enum 调不了；修法：enum 加 @MainActor（只被已是 @MainActor 的 HomeFeedStore.load() 调用，行为不变）。前两次失败是 runner 容量不足，与代码无关。**
 
 - 5. 缓冲加载圈去掉（Yuan 2026-12-10 15:29）：PlayPauseMorphLabel 的外圈 ProgressView 转圈删掉，三处（MiniPlayer、播放页、首页正在播放行）只剩图标；缓冲时图标保持不动、无任何转圈提示。isBuffering/ringSize/ringTint 参数与三处调用点的多余实参一并清理。
 
