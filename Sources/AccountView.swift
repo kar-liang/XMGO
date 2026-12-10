@@ -244,8 +244,7 @@ struct AvatarImageView: View {
         .task(id: urls) {
             image = nil
             for url in urls {
-                guard let (data, _) = try? await URLSession.shared.data(from: url),
-                      let loaded = UIImage(data: data) else { continue }
+                guard let loaded = await DiskImageCache.load(url: url) else { continue }
                 image = loaded
                 return
             }

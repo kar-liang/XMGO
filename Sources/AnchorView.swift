@@ -91,9 +91,7 @@ struct AnchorView: View {
         Section {
             VStack(alignment: .leading, spacing: 10) {
                 if let background = profile.background {
-                    AsyncImage(url: background) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
+                    CachedImage(url: background) {
                         Color.secondary.opacity(0.12)
                     }
                     .frame(height: 110)

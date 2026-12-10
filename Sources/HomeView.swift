@@ -32,7 +32,22 @@ import SwiftUI
 // view nudges refreshProfile() when logged in without a profile;
 // that fetch is independent of the feed and never reloads it.
 // Batch 21 supersedes this: the entry (and its refreshProfile
-// nudge) moved to LibraryView's toolbar; see there.
+// nudge) moved to LibraryView's toolbar; see there. Batch 27
+// (item 4) brings a smaller account entry back to HomeView's
+// fixed header capsule (28pt avatar + now-playing waveform),
+// with its own login/account sheets and refreshProfile nudge;
+// LibraryView's 44pt entry stays as it is.
+//
+// Batch 27 (item 4): MeloX-style pinned header. The home page
+// used to be a NavigationStack large title, which collapses on
+// scroll; MeloX's title, section picker and top-right capsule
+// stay fixed while only the feed scrolls. The system navigation
+// bar is now hidden on this root and the header is an in-flow
+// VStack above the ScrollView (capsule row + large "首页" title
+// + single-segment "推荐" bar), so it can never collapse. The
+// section bar is deliberately static, not a Picker: the feed is
+// recommendation-only (batch 8) and there is nothing to switch
+// to, so a switcher would be a fake entry.
 //
 // Batch 16 (0.4.3): a "now playing" row sits at the top of the feed,
 // above the first section, whenever the engine has a current track:
@@ -157,44 +172,199 @@ final class HomeFeedStore {
 struct HomeView: View {
     @Environment(AppServices.self) private var services
     @Environment(PlayerEngine.self) private var engine
+    @EnvironmentObject private var accountStore: AccountStore
+
+    @State private var showLogin = false
+    @State private var showAccount = false
 
     private var feed: HomeFeedStore { services.homeFeed }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let content = feed.content {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 28) {
-                            if let track = engine.currentTrack {
-                                nowPlayingRow(track)
+            VStack(spacing: 0) {
+                fixedHeader
+                Group {
+                    if let content = feed.content {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 28) {
+                                if let track = engine.currentTrack {
+                                    nowPlayingRow(track)
+                                }
+                                ForEach(Array(content.sections.enumerated()),
+                                        id: \.offset) { _, section in
+                                    sectionBlock(section)
+                                }
                             }
-                            ForEach(Array(content.sections.enumerated()),
-                                    id: \.offset) { _, section in
-                                sectionBlock(section)
-                            }
+                            .padding(.vertical, 16)
                         }
-                        .padding(.vertical, 16)
+                        .refreshable { await feed.refresh(services: services) }
+                    } else if feed.isLoading {
+                        ProgressView("加载中…")
+                    } else if let errorText = feed.errorText {
+                        ErrorRetryView(message: errorText) {
+                            Task { await feed.loadIfNeeded(services: services) }
+                        }
+                    } else {
+                        ProgressView("加载中…")
                     }
-                    .refreshable { await feed.refresh(services: services) }
-                } else if feed.isLoading {
-                    ProgressView("加载中…")
-                } else if let errorText = feed.errorText {
-                    ErrorRetryView(message: errorText) {
-                        Task { await feed.loadIfNeeded(services: services) }
-                    }
-                } else {
-                    ProgressView("加载中…")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .navigationTitle("首页")
+            // Batch 27 (item 4): the system navigation bar is
+            // hidden on the home root — the fixed header below
+            // (capsule row + large title + single-segment bar)
+            // replaces it, MeloX style, so scrolling can never
+            // collapse the title. AlbumView pushed from here
+            // brings its own bar back (it sets its own title,
+            // display mode and toolbar).
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showLogin) {
+                LoginView(store: accountStore)
+            }
+            .sheet(isPresented: $showAccount) {
+                AccountView()
+            }
             // Batch 14: no login-change reload handler anymore —
             // loadIfNeeded itself notices the identity change when
             // the view next appears, and does nothing otherwise.
-            // Batch 21: no toolbar / sheets here anymore — the
-            // account entry moved to 我的 (LibraryView).
             .task { await feed.loadIfNeeded(services: services) }
+            // Batch 27 (item 4): the header capsule shows the
+            // avatar, so nudge the profile fetch here too (the
+            // same no-op-when-loaded call LibraryView makes) —
+            // the user may never open 我的, and the header would
+            // otherwise stay on the generic icon.
+            .task {
+                if accountStore.isLoggedIn, accountStore.profile == nil {
+                    await accountStore.refreshProfile()
+                }
+            }
         }
+    }
+
+    // MARK: Fixed header (batch 27, item 4)
+
+    /// MeloX-style pinned header: it sits outside the ScrollView,
+    /// so it never moves while the feed scrolls underneath it.
+    /// Top to bottom: the toolbar-capsule row (now-playing
+    /// waveform + account avatar), the large "首页" title, and the
+    /// single-segment bar. The whole header is opaque
+    /// (.background) so scrolling content is clipped at its
+    /// bottom edge, like MeloX's. The title is a plain
+    /// large-title Text — exactly what the system large title
+    /// renders — but as an in-flow view it can never collapse.
+    private var fixedHeader: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer(minLength: 0)
+                headerCapsule
+            }
+            .frame(height: 44)
+            .padding(.trailing, 16)
+
+            HStack {
+                Text("首页")
+                    .font(.largeTitle)
+                    .fontWeight(.bold)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+
+            recommendationBar
+        }
+        .background(.background)
+    }
+
+    /// Top-right capsule (MeloX's toolbar capsule): a now-playing
+    /// waveform entry plus the account avatar. The waveform only
+    /// appears while something is loaded (same condition as the
+    /// mini player) and opens the player, exactly like tapping
+    /// the now-playing row. The avatar reuses LibraryView's
+    /// account entry (photo when the profile has one, otherwise
+    /// the generic label) and opens the account / login sheet.
+    private var headerCapsule: some View {
+        HStack(spacing: 10) {
+            if engine.hasCurrentTrack {
+                Button {
+                    NotificationCenter.default.post(
+                        name: .xmgoOpenPlayer, object: nil)
+                } label: {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开播放器")
+            }
+            Button {
+                if accountStore.isLoggedIn {
+                    showAccount = true
+                } else {
+                    showLogin = true
+                }
+            } label: {
+                headerAvatarLabel
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                accountStore.isLoggedIn
+                    ? (accountStore.profile?.nickname ?? "账号")
+                    : "登录")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .glassEffect(.regular, in: .capsule)
+    }
+
+    /// Same branching as LibraryView's account entry, at 28pt
+    /// for the capsule: the user's round avatar once the profile
+    /// is in (theme ring, like 我的), otherwise the generic
+    /// label (nickname when logged in, "登录" when logged out).
+    @ViewBuilder
+    private var headerAvatarLabel: some View {
+        if accountStore.isLoggedIn,
+           let candidates = accountStore.profile?.avatarCandidates,
+           !candidates.isEmpty {
+            AvatarImageView(urls: candidates)
+                .frame(width: 28, height: 28)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color.accentColor, lineWidth: 1))
+                .contentShape(Circle())
+        } else {
+            Label(
+                accountStore.isLoggedIn
+                    ? (accountStore.profile?.nickname ?? "已登录")
+                    : "登录",
+                systemImage: accountStore.isLoggedIn
+                    ? "person.crop.circle.fill" : "person.crop.circle")
+                .font(.subheadline)
+                .lineLimit(1)
+        }
+    }
+
+    /// Single-segment bar in MeloX's segmented-control dress: a
+    /// light-gray rounded bar with a white "推荐" pill. It is
+    /// deliberately a static view, not a Picker — this feed is
+    /// recommendation-only (channels were removed per user
+    /// request in batch 8) and there is nothing to switch to, so
+    /// a switcher would be a fake entry. The pill sits
+    /// left-aligned, where the first segment sits.
+    private var recommendationBar: some View {
+        HStack {
+            Text("推荐")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .background(.background, in: Capsule())
+                .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 2)
+        .padding(.vertical, 2)
+        .background(Color(uiColor: .systemGray6),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     // MARK: Now playing row (batch 16)
@@ -237,13 +407,14 @@ struct HomeView: View {
             Button {
                 engine.togglePlayPause()
             } label: {
-                if engine.isBuffering {
-                    ProgressView()
-                } else {
-                    Image(systemName: engine.isPlaying
-                          ? "pause.fill" : "play.fill")
-                        .font(.title2)
-                }
+                // Batch 27: same morphing control as the mini
+                // player and the player page.
+                PlayPauseMorphLabel(
+                    isPlaying: engine.isPlaying,
+                    isBuffering: engine.isBuffering,
+                    glyphSize: 22,
+                    ringSize: 32
+                )
             }
             .buttonStyle(.plain)
             .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
@@ -304,16 +475,11 @@ private struct HomeAlbumCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            AsyncImage(url: album.coverUrl) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                default:
-                    ZStack {
-                        Color.secondary.opacity(0.15)
-                        Image(systemName: "waveform")
-                            .foregroundStyle(.secondary)
-                    }
+            CachedImage(url: album.coverUrl) {
+                ZStack {
+                    Color.secondary.opacity(0.15)
+                    Image(systemName: "waveform")
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(width: side, height: side)

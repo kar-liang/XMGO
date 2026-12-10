@@ -184,7 +184,7 @@ final class NowPlayingController {
         guard let url = track.coverUrl else { return }
         let trackId = track.id
         artworkTask = Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
+            guard let data = await DiskImageCache.data(for: url),
                   let image = UIImage(data: data) else { return }
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             await MainActor.run { [weak self] in

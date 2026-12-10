@@ -541,7 +541,19 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 - [ ] 回归项：专辑内搜索、评价、左滑评论、排序/订阅切换、
       下拉刷新、从专辑页起播与队列跨页补全均与此前一致。
 
-## 第二十六批（0.5.5，已修待真机验）：0.5.4 真机反馈三项
+## 第二十六批（0.5.5，已交付真机全验）：0.5.4 真机反馈三项 + 音量条 + 锁屏封面
+
+## 第二十七批（0.5.6，已推送待构建）：播放图标动画 + 播放页垫黑 + 封面图磁盘缓存 + 首页固定顶栏
+
+- 4. MeloX 首页滚动动画能不能做（Yuan 2026-12-10 14:40，附 MeloX 首页上下滑录屏）。录屏内容：首页上下滑动，顶部「首页」大标题 + 推荐/音乐/播客切换 + 右上胶囊（声波/头像）固定不动，内容（每日推荐/热歌榜大卡、各横滑卡片行）在下面滑动，底部 tab 栏与 MiniPlayer 半透明悬浮、内容从下面透过。现状：我方首页用 NavigationStack 大标题，滚动时会折叠收起，没有顶部切换栏，「正在播放」行随内容一起滚走。能做：把顶部做成固定 header（标题 + 切换栏 + 右上胶囊放在 ScrollView 外面不动），内容在 ScrollView 里滑，底部沿用现有悬浮 tab 栏 + MiniPlayer。Yuan 2026-12-10 14:42 确认加进 0.5.6，编版后他看效果。
+
+- 3. 封面磁盘缓存没做好，首次进入 App 封面仍需重新加载（Yuan 2026-12-10 14:37，附录屏）。录屏：冷启动进首页，数据（标题/列表）是秒显的，但封面图要一张张从网上重新拉，逐个弹出。现状：0.5.4 的 DiskCache 只缓存了 JSON 数据（首页推荐流、我的订阅/历史/关注主播、专辑快照），封面图本身没落盘；全 App 封面都用系统 AsyncImage(url:) 直接拉（HomeView、PlayerView 播放页与 MiniPlayer、AccountView 头像等），冷启动后 URLSession 的内存缓存是空的，每张封面都要重新下载。修法：加一层封面图磁盘缓存（图片数据按 URL 存 Caches，内存一层 + 磁盘一层），封面视图先读缓存、没有再下载并写盘；与 0.5.4 的 JSON 快照是两层，互不替代。注意：不要动 0.5.4 的 JSON 快照逻辑；不要改封面 URL 的选取规则。 **已修（0.5.6 候选，本地未推）：新增 Sources/DiskImageCache.swift（Caches/xmgo-image-cache/，URL SHA-256 作文件名，内存 NSCache 200 张/80MB + 磁盘总量封顶 200MB、单文件 30 天过期、最久未用清理）与 CachedImage 视图；9 处图片调用点全收进缓存（CoverImage 共享组件、首页推荐卡、播放页大封面、头像三候选兜底链、底栏头像、锁屏封面、氛围取色、评论徽章、主播横幅），DiskCache.swift 的 JSON 读写一字未动，全 App 不再有直接的 AsyncImage 封面调用。**
+
+- 2. 进入播放页铺满屏幕前约 1 秒，上下屏幕边缘有白色空隙未填充（Yuan 2026-12-10 14:34，附录屏）。录屏：0.00s 首页；1.07s 播放页正在放大过渡中，中间内容已是深色，但顶部状态栏附近与底部 tab 栏附近露出首页的白色底；2.17s 铺满后全屏深色正常。现状：播放页用 fullScreenCover + .presentationBackground(.clear) + .presentationContentInteraction(.resizes) + .navigationTransition(.zoom)，MiniPlayer 封面挂 matchedTransitionSource。疑点：zoom 过渡中被呈现视图的帧小于屏幕、背景又是透明，上下边缘透出首页白色底；且源矩形（MiniPlayer 封面）与全屏高宽比不同，左右先填满、上下最后才填满，所以空隙只在上下。修法：对照 MeloX 的呈现方式，让过渡期间上下边缘不再透白（例如过渡期间背后垫深色、或背景从过渡开始就铺满），同时不要破坏下拉关闭时透出首页的效果、不要改 zoom 过渡本身的手感。 **已修（0.5.6 候选，本地未推）：逐帧确认白空隙是 zoom 过渡中帧小于屏幕、.presentationBackground(.clear) 透出首页白底（最严重一帧卡片只占 y≈550–1330，上下全露），白空隙明显可见约 0.1s，zoom 本身约 0.3s。MeloX 没有这个问题是因它首页本身深色。修法：RootTabView 新增 playerBackdropDark，打开时 .presentationBackground 立刻变黑、600ms 后翻回透明（zoom 早已铺满，翻回不可见；下拉关闭时仍透出首页）；关闭时立刻清回透明，快速重开先取消旧任务。已知窄口子：打开后 600ms 内就手指向下拖关闭，那次周围是黑色而非首页。 Yuan 2026-12-10 14:41：编版后他看效果，垫黑不好看就回退（保留 .presentationBackground(.clear) 原方案）。**
+
+- 1. 第一次点开始播放，播放图标的动画要优化（Yuan 2026-12-10 14:26，附录屏）。录屏：0.00s 暂停态 ▶、封面小（0.74x）、进度 0:00；1.13s 已播放 ❚❚、封面放大、进度跳到 1:36（断点续播）、下方弹出「标准音质」提示。现状：MiniPlayer 与播放页的播放/暂停钮都是 SF Symbol 切换（play.fill ↔ pause.fill）+ .symbolEffect(.replace.downUp.wholeSymbol, speed 1.6) + .snappy(0.2)，缓冲时换成 ProgressView 转圈。疑点：第一次点播要先 resolve 音频地址，图标可能经历 ▶ → 转圈 → ❚❚ 两次切换，看着跳；且同一时刻封面 0.74→1.0 放大 + 1.055 回弹 + 音质提示弹出，多处动画叠在一起，图标切换被淹没。修法：对照 MeloX 的播放/暂停钮实现（自绘形变还是 symbol 切换、参数是多少），让图标从三角到双杠有真正的形变过渡；第一次点播缓冲时不要让图标来回跳（转圈与图标切换二选一处理好）；不要改封面缩放与回弹本身。 **已修（0.5.6 候选，本地未推）：逐帧确认第一次点播图标是 ▶ → 转圈 → ▶ → 转圈 → ❚❚（两次转圈中间闪回一次三角，最后一步硬切）。根因：加载中 AVPlayer 短暂经过 .paused，syncPlayState 的 .paused 分支无条件清掉 isBuffering。修法：① PlayerEngine syncPlayState .paused 分支加守卫，加载中不再清缓冲态；② 新自绘 MorphingPlayPauseIcon（三角↔双杠路径插值原地形变，snappy 0.3，遵守减弱动态），转圈改成套在图标外圈淡入淡出、不再分支替换图标；③ 播放页、MiniPlayer、首页「正在播放」行三处统一换上。MeloX 本体查过：它没有真正形变，与原来一样是 symbol 切换，这次是超出 MeloX 的改进。**
+
+Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩圆、主题色全局生效、我的页头像主题色框、音量条弹回修、首次打开暂停态调音量、锁屏封面缓存）。Release v0.5.5-88（build 88，commit a10714e）。
 
 - 6. 暂停后从控制中心继续播放，封面图没了（Yuan 2026-12-10 13:36，附录屏）：暂停时控制中心媒体卡片有封面；一点播放，封面立刻消失，灵动岛与控制中心、展开的播放页都没了，之后一直不回来。现有 NowPlayingController.update() 里有保封面逻辑（artworkTrackId 一致时从 infoCenter.nowPlayingInfo 读回已取的 artwork 再贴回去），但读回是脆弱环节：一旦某次读回拿不到 artwork，后续每次 update 都发无封面的 info，且 artworkTrackId 已等于当前集、不会再触发 loadArtwork，封面永久丢失。修法：把取到的 MPMediaItemArtwork 自己缓存在内存里（按 track id），update 一律用缓存的图，不再依赖从 infoCenter 读回；缓存的图在、就不重新下载。 **已修（0.5.5，本地未推）：NowPlayingController 新增 cachedArtwork 内存缓存；update 一律贴缓存的图，旧的读回写法已删；loadArtwork 完成时先写缓存再贴 info、切歌时先清缓存、clear() 同步清缓存。逐帧确认封面实际是暂停后约 0.5 秒（下一次定时更新）丢的，恢复播放只是让丢失不可逆。**
 

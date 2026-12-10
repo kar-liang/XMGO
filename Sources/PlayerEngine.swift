@@ -1145,7 +1145,16 @@ final class PlayerEngine {
             isPlaying = false
         case .paused:
             isPlaying = false
-            isBuffering = false
+            // Batch 27: a transient .paused status between
+            // replaceCurrentItem and ready-to-play must not clear
+            // isBuffering while a load is still in flight — it
+            // flashed the play glyph back between the resolve
+            // spinner and the waiting spinner on first tap
+            // (▶ → spinner → ▶ → spinner → ❚❚). A real pause
+            // goes through pause(), which sets wantsPlayback =
+            // false (and state = .paused) first, so this guard
+            // only covers the transient.
+            if state != .loading || !wantsPlayback { isBuffering = false }
             if state == .playing || state == .loading { state = .paused }
         @unknown default:
             break

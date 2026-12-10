@@ -17,6 +17,18 @@ struct RootTabView: View {
     @State private var playerEngine: PlayerEngine
     @State private var selectedTab = 0
     @State private var showPlayer = false
+    /// Batch 27 (item 2): dark surround for the player's zoom-in.
+    /// The cover is transparent (.presentationBackground(.clear))
+    /// so the home page shows through around the shrinking card
+    /// on dismiss — but on open the same transparency lets the
+    /// white home page flash around the growing card for ~0.3s
+    /// (top gap up to ~550px, bottom ~230px at mid-zoom). So the
+    /// backdrop is black while the card zooms in and flips back to
+    /// clear once it fills the screen; dismissals then still see
+    /// the home page through. The pending clear is a cancellable
+    /// Task so a quick re-open doesn't clear mid-zoom.
+    @State private var playerBackdropDark = false
+    @State private var playerBackdropClearTask: Task<Void, Never>?
     /// Batch 24: the 我的 tab icon is a pre-rendered circular
     /// UIImage, or nil for the generic person icon. Never a raw
     /// photo and never a custom view: in 0.5.2 the tab bar measured
@@ -89,8 +101,7 @@ struct RootTabView: View {
             guard let urls = accountStore.profile?.avatarCandidates,
                   !urls.isEmpty else { return }
             for url in urls {
-                guard let (data, _) = try? await URLSession.shared.data(from: url),
-                      let loaded = UIImage(data: data) else { continue }
+                guard let loaded = await DiskImageCache.load(url: url) else { continue }
                 tabAvatarImage = renderTabAvatar(from: loaded)
                 return
             }
@@ -117,9 +128,13 @@ struct RootTabView: View {
         // grabber dismisses the same way, like MeloX's
         // dismissalHandle); .presentationBackground(.clear) lets the
         // home page show through around the shrinking card instead
-        // of an opaque backdrop. Both open paths (MiniPlayer tap
-        // above, this deep link) funnel through showPlayer and
-        // therefore share the full-screen cover.
+        // of an opaque backdrop — but only once the card fills the
+        // screen (batch 27 item 2: while it zooms in the backdrop
+        // is black, see playerBackdropDark below, so the white home
+        // page never flashes around the growing card). Both open
+        // paths (MiniPlayer tap above, this deep link) funnel
+        // through showPlayer and therefore share the full-screen
+        // cover.
         .onReceive(NotificationCenter.default.publisher(for: .xmgoOpenPlayer)) { _ in
             if playerEngine.hasCurrentTrack { showPlayer = true }
         }
@@ -138,10 +153,36 @@ struct RootTabView: View {
                 .environment(settingsStore)
                 .environment(services)
                 .environmentObject(accountStore)
-                .presentationBackground(.clear)
+                .presentationBackground(playerBackdropDark ? Color.black : .clear)
                 .navigationTransition(.zoom(
                     sourceID: playerTransitionID,
                     in: playerTransitionNamespace))
+        }
+        // Batch 27 (item 2): the zoom-in backdrop. On open the
+        // backdrop goes black with the presentation so the white
+        // home page can't show around the growing card; 600ms
+        // later (the zoom itself takes ~0.3s) it flips back to
+        // clear, invisible because the card fills the screen by
+        // then — and a later dismiss sees the home page through
+        // the shrinking card as before. On dismiss the backdrop
+        // clears immediately, so a grabber tap within the 600ms
+        // window still dismisses over the home page. The one gap:
+        // an interactive drag started within 600ms of opening
+        // dismisses over black until the drag commits — a half-
+        // second window, cosmetic only.
+        .onChange(of: showPlayer) { _, presented in
+            playerBackdropClearTask?.cancel()
+            playerBackdropClearTask = nil
+            if presented {
+                playerBackdropDark = true
+                playerBackdropClearTask = Task {
+                    try? await Task.sleep(for: .milliseconds(600))
+                    guard !Task.isCancelled else { return }
+                    playerBackdropDark = false
+                }
+            } else {
+                playerBackdropDark = false
+            }
         }
     }
 }

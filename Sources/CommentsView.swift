@@ -630,9 +630,7 @@ private struct AlbumReviewRow: View {
                         .lineLimit(1)
                     ForEach(Array(review.badges.enumerated()), id: \.offset) { _, badge in
                         HStack(spacing: 3) {
-                            AsyncImage(url: badge.icon) { image in
-                                image.resizable().scaledToFit()
-                            } placeholder: {
+                            CachedImage(url: badge.icon, contentMode: .fit) {
                                 EmptyView()
                             }
                             .frame(height: 13)
