@@ -224,75 +224,79 @@ struct LibraryView: View {
     private var currentIsEmpty: Bool { store.isEmpty(segment: segment) }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if !accountStore.isLoggedIn {
-                    loginGuide
-                } else {
-                    content
-                }
-            }
-            .navigationTitle("我的")
-            // Batch 21: the top-right toolbar carries the account
-            // entry moved here from HomeView (batch 13 removed a
-            // different button — a refresh/login composite — and
-            // pull-to-refresh still stays in every segment; the
-            // logged-out guide below keeps its own login button).
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        if accountStore.isLoggedIn {
-                            showAccount = true
-                        } else {
-                            showLogin = true
-                        }
-                    } label: {
-                        accountButtonLabel
+        GeometryReader { proxy in
+            NavigationStack {
+                Group {
+                    if !accountStore.isLoggedIn {
+                        loginGuide
+                    } else {
+                        content
                     }
-                    // Batch 22 item 3: the toolbar's glass capsule
-                    // is a FIXED-HEIGHT horizontal pill — enlarging
-                    // the label to 44pt in batch 21 only widened
-                    // it (57pt) while the photo was squeezed to the
-                    // capsule height (~35pt), so the button came out
-                    // as a horizontal ellipse. .plain opts this
-                    // button out of the glass style entirely, so the
-                    // 44x44 circular label below survives as a true
-                    // circle; the explicit frame + contentShape keep
-                    // the tap target circular too.
-                    .buttonStyle(.plain)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-                    .accessibilityLabel(
-                        accountStore.isLoggedIn
-                            ? (accountStore.profile?.nickname ?? "账号")
-                            : "登录")
+                }
+                .navigationTitle("我的")
+                .sheet(isPresented: $showLogin) {
+                    LoginView(store: accountStore)
+                }
+                .sheet(isPresented: $showAccount) {
+                    AccountView()
+                }
+                .task(id: accountStore.isLoggedIn) {
+                    if accountStore.isLoggedIn {
+                        await ensureLoaded()
+                    }
+                }
+                .onAppear {
+                    if accountStore.isLoggedIn {
+                        Task { await ensureLoaded() }
+                    }
+                }
+                // Batch 21 (was batch 15 on HomeView): the overlay
+                // account entry shows the avatar once the profile is
+                // in; fetch it here if the account page hasn't already
+                // (refreshProfile no-ops logged out and swallows
+                // failures). This touches ONLY the profile.
+                .task {
+                    if accountStore.isLoggedIn, accountStore.profile == nil {
+                        await accountStore.refreshProfile()
+                    }
                 }
             }
-            .sheet(isPresented: $showLogin) {
-                LoginView(store: accountStore)
-            }
-            .sheet(isPresented: $showAccount) {
-                AccountView()
-            }
-            .task(id: accountStore.isLoggedIn) {
-                if accountStore.isLoggedIn {
-                    await ensureLoaded()
+            // Batch 23 item 2: the account button lives here, as
+            // a plain overlay in the navigation bar's top-right
+            // corner — NOT in a ToolbarItem. iOS 26 wraps every
+            // ToolbarItem in a fixed-height glass capsule that
+            // .buttonStyle(.plain) cannot reach: batch 22's fix
+            // failed on device (the 53x44pt capsule survived,
+            // photo squeezed inside it). No toolbar styling can
+            // make this a circle, so the button left the toolbar
+            // entirely. In the overlay there is no capsule at
+            // all — the only visible shape is the 44x44 circular
+            // label itself. Position matches the old toolbar
+            // slot: trailing 16pt, top = safe-area top, 44pt
+            // tall, i.e. centred in the 44pt bar row under the
+            // status bar. The overlay is fixed to the
+            // NavigationStack (not the scrolling content), so it
+            // stays put when the large title collapses on scroll,
+            // exactly like a toolbar item would — and it sits
+            // above the large title / segmented picker, never
+            // covering them.
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    if accountStore.isLoggedIn {
+                        showAccount = true
+                    } else {
+                        showLogin = true
+                    }
+                } label: {
+                    accountButtonLabel
                 }
-            }
-            .onAppear {
-                if accountStore.isLoggedIn {
-                    Task { await ensureLoaded() }
-                }
-            }
-            // Batch 21 (was batch 15 on HomeView): the toolbar
-            // account entry shows the avatar once the profile is
-            // in; fetch it here if the account page hasn't already
-            // (refreshProfile no-ops logged out and swallows
-            // failures). This touches ONLY the profile.
-            .task {
-                if accountStore.isLoggedIn, accountStore.profile == nil {
-                    await accountStore.refreshProfile()
-                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    accountStore.isLoggedIn
+                        ? (accountStore.profile?.nickname ?? "账号")
+                        : "登录")
+                .padding(.trailing, 16)
+                .padding(.top, proxy.safeAreaInsets.top)
             }
         }
     }
@@ -306,15 +310,18 @@ struct LibraryView: View {
         await store.loadIfNeeded(segment: segment, services: services)
     }
 
-    /// Toolbar account entry (batch 15 on HomeView, moved here in
-    /// batch 21): once the profile has been fetched and carries
-    /// avatar candidates, the entry is the user's own round avatar
-    /// at 44pt. Batch 22: the button is .plain (see the ToolbarItem
-    /// above) so no glass capsule is drawn — the 44x44 circle is
-    /// the button itself, not a photo floating inside a horizontal
-    /// pill. Before that — logged out, or logged in with no profile
-    /// / no avatar on the account — it keeps the generic
-    /// person-symbol label.
+    /// Account entry (batch 15 on HomeView, moved here in batch 21,
+    /// out of the toolbar in batch 23): once the profile has been
+    /// fetched and carries avatar candidates, the entry is the user's
+    /// own round avatar at 44pt. Batch 23: the button is a plain
+    /// overlay on the NavigationStack, not a ToolbarItem, so no
+    /// glass capsule exists anywhere near it — the 44x44 circle
+    /// below IS the button. .contentShape(Circle()) rides on the
+    /// avatar itself (not the Button) so the tap target is circular
+    /// here, while the logged-out / no-avatar text label keeps its
+    /// natural rectangular hit area. Before that — logged out, or
+    /// logged in with no profile / no avatar on the account — it
+    /// keeps the generic person-symbol label.
     @ViewBuilder
     private var accountButtonLabel: some View {
         if accountStore.isLoggedIn,
@@ -323,6 +330,7 @@ struct LibraryView: View {
             AvatarImageView(urls: candidates)
                 .frame(width: 44, height: 44)
                 .clipShape(Circle())
+                .contentShape(Circle())
         } else {
             Label(
                 accountStore.isLoggedIn

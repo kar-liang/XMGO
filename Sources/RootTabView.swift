@@ -46,8 +46,14 @@ struct RootTabView: View {
             Tab("历史", systemImage: "clock.arrow.circlepath", value: 1) {
                 HistoryView()
             }
-            Tab("我的", systemImage: "person.crop.circle.fill", value: 2) {
+            Tab(value: 2) {
                 LibraryView()
+            } label: {
+                Label {
+                    Text("我的")
+                } icon: {
+                    AccountTabIconView()
+                }
             }
             Tab(value: 3, role: .search) {
                 NavigationStack {
@@ -106,6 +112,57 @@ struct RootTabView: View {
                 .navigationTransition(.zoom(
                     sourceID: playerTransitionID,
                     in: playerTransitionNamespace))
+        }
+    }
+}
+
+/// Batch 23 (item 3): the 我的 tab icon is the account avatar —
+/// a full-colour circular photo, like WeChat's 设置 tab. The label
+/// text stays "我的"; the system still draws the selected pill
+/// behind the icon and tints the text blue, but the avatar itself
+/// must never be tinted, in either state.
+///
+/// How full colour survives the tab bar: tab bar icons are template
+/// images by default, so a plain photo would be flattened to the
+/// accent tint. The avatar Image carries `.renderingMode(.original)`
+/// (the documented opt-out: template rendering is what the tab bar
+/// applies, `.original` draws the photo with its own colours), and
+/// the system TabView / tabViewBottomAccessory (MiniPlayer) are
+/// untouched — no custom bottom bar was needed.
+///
+/// States: logged out (or no avatar URL) → the generic person icon,
+/// which stays template-rendered like the other tabs; loading →
+/// same person icon, never a blank tab; load failure → same
+/// fallback; login/logout or avatar-URL change restarts the load
+/// via `.task(id:)` and the tab icon follows. The photo is clipped
+/// to a 28pt circle (WeChat's scale), never square or elliptical.
+private struct AccountTabIconView: View {
+    @EnvironmentObject private var accountStore: AccountStore
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 28, height: 28)
+                    .clipShape(Circle())
+                    .renderingMode(.original)
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+            }
+        }
+        .task(id: accountStore.profile?.avatarCandidates) {
+            image = nil
+            guard let urls = accountStore.profile?.avatarCandidates,
+                  !urls.isEmpty else { return }
+            for url in urls {
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      let loaded = UIImage(data: data) else { continue }
+                image = loaded
+                return
+            }
         }
     }
 }

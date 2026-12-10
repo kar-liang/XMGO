@@ -30,9 +30,11 @@ import SwiftUI
 ///   offers); the sleep timer no longer shows a countdown capsule
 ///   in the badge slot.
 /// - The queue is no longer a sheet: it morphs in place — the cover
-///   shrinks (matchedGeometryEffect) into a compact header and the
-///   queue list fades in below it, transport staying put.
-///   (Superseded by batch 21: page-switch transition, see below.)
+///   flies (matchedGeometryEffect) into a compact header thumbnail
+///   and the queue list fades in below it, transport staying put.
+///   (Batch 11 did this, batch 21 replaced it with a page-switch
+///   approximation, batch 23 restored the morph per frame-tracked
+///   MeloX data: ~0.3s, no fade on the cover.)
 ///
 /// Batch 15 (0.4.2): the spacing system is rebuilt around a single
 /// inter-block gap (see Layout below) with the leftover space split
@@ -46,6 +48,8 @@ import SwiftUI
 /// the queue becomes a page switch (cover fades/scales out, list
 /// in, title row shared) instead of the batch-11 matched-geometry
 /// morph; AirPlay moves to the volume row; comments are a sheet.
+/// (Batch 23 supersedes the queue part: the page switch was an
+/// approximation — the morph is restored, see queueMorphAnimation.)
 
 func formatPlaybackTime(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
@@ -424,8 +428,12 @@ struct PlayerView: View {
     @State private var panel: Panel?
     @State private var showComments = false
     /// Queue shown by switching the cover zone in place (batch 11:
-    /// sheet-less; batch 21: page-switch transition, no morph).
+    /// sheet-less; batch 23: matched-geometry morph into the
+    /// queue header thumbnail, replacing the batch-21 page
+    /// switch). The morph namespace lives here so both the big
+    /// cover and the header thumbnail share it.
     @State private var showQueue = false
+    @Namespace private var coverMorphNamespace
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var extractor = CoverColorExtractor()
@@ -541,16 +549,29 @@ struct PlayerView: View {
         static let bottomRowHeight: CGFloat = 50
     }
 
-    /// Queue page-switch spring (batch 21 item 7). MeloX keeps the
-    /// cover page and the queue page resident and cross-transitions
-    /// between them with a layered physical spring (MotionSpec
-    /// magnitudes: element durations ~0.35–0.45, bounce ~0.1–0.2)
-    /// instead of morphing the cover into a thumbnail. Ours does
-    /// the same page switch: the cover block scales down slightly
-    /// and fades out, the queue list fades/scales in, and the title
-    /// row stays visible as the shared element between the states.
-    private static let queueSpring =
-        Animation.spring(duration: 0.42, bounce: 0.15)
+    /// Queue morph (batch 23): MeloX does NOT cross-fade the
+    /// cover out. Frame-tracked (30fps, playing 392pt / paused
+    /// 293pt): the cover is ONE element flying diagonally from the
+    /// centre into the queue header's thumbnail (~72pt) in ~0.3s,
+    /// fast start + soft landing, never fading (blue intensity
+    /// flat through the flight); the list fades in trailing the
+    /// flight and settles ~0.35s after the tap. MeloX's spec
+    /// (MotionSpec.appleMusic26 page): selection .smooth(0.30),
+    /// queue opacity cubicBezier(0.42, 0, 0.58, 1) 0.30 with a
+    /// 0.10s entrance delay, spatial spring interpolatingSpring
+    /// (mass 1, stiffness 350, damping 40). The morph itself is a
+    /// matchedGeometryEffect between the big cover (source) and
+    /// the queue header thumbnail (destination) — the frame
+    /// interpolation is what carries the diagonal flight, so the
+    /// cover branch gets NO opacity transition. Only the numbers
+    /// are borrowed; the implementation is ours.
+    private static let queueMorphAnimation =
+        Animation.smooth(duration: 0.30)
+    private static let queueListEntrance =
+        Animation.timingCurve(0.42, 0, 0.58, 1, duration: 0.30)
+            .delay(0.10)
+    private static let queueListExit =
+        Animation.timingCurve(0.42, 0, 0.58, 1, duration: 0.30)
 
     private func playerPage(track: Track) -> some View {
         GeometryReader { geometry in
@@ -607,29 +628,34 @@ struct PlayerView: View {
     /// The zone between the grabber and the control block. Normal
     /// state: the cover, centred by two flexible spacers, with the
     /// title row pinned to the zone's bottom. Queue state: the
-    /// queue list takes the cover's place; the title row stays —
-    /// it is the shared element that connects the two states
-    /// (batch 21 item 7).
+    /// cover morphs (matchedGeometryEffect, batch 23) into the
+    /// thumbnail in the pinned queue header and the list fades in
+    /// trailing it; the title row stays — it is the shared element
+    /// that connects the two states (batch 21 item 7).
     private func coverZone(track: Track, height: CGFloat,
                            side: CGFloat) -> some View {
         VStack(spacing: 0) {
             ZStack {
                 if showQueue {
                     queueList
-                        .transition(.opacity.combined(
-                            with: .scale(scale: 0.97)))
+                        .transition(.asymmetric(
+                            insertion: .opacity.animation(
+                                Self.queueListEntrance),
+                            removal: .opacity.animation(
+                                Self.queueListExit)))
                 } else {
                     VStack(spacing: 0) {
                         Spacer(minLength: 8)
                         bigCover(track: track, side: side)
                         Spacer(minLength: 22)
                     }
-                    .transition(.opacity.combined(
-                        with: .scale(scale: 0.94)))
+                    // No opacity here on purpose (batch 23): the
+                    // cover never fades — it flies to the header
+                    // thumbnail as one geometric element.
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(Self.queueSpring, value: showQueue)
+            .animation(Self.queueMorphAnimation, value: showQueue)
             titleRow(track: track)
         }
         .frame(height: height)
@@ -676,8 +702,14 @@ struct PlayerView: View {
         }
     }
 
-    /// The big cover artwork (normal state only — the queue state
-    /// no longer shrinks it into a header; batch 21 item 7).
+    /// The big cover artwork. Batch 23: the play/pause breathing
+    /// lives in the FRAME now (side × coverScale), not a
+    /// scaleEffect — so the matchedGeometryEffect below
+    /// interpolates the real rendered size: 392pt playing /
+    /// 293pt paused at rest, flying to the 72pt header thumbnail
+    /// when the queue opens, exactly the frame-tracked MeloX
+    /// path. The shadow fades out with the queue state so the
+    /// flying cover does not drag a 26pt halo into the thumbnail.
     /// Corner radius 12 (MeloX).
     private func coverArtwork(track: Track, side: CGFloat) -> some View {
         AsyncImage(url: track.coverUrl) { phase in
@@ -698,15 +730,25 @@ struct PlayerView: View {
     }
 
     private func bigCover(track: Track, side: CGFloat) -> some View {
-        coverArtwork(track: track, side: side)
+        coverArtwork(track: track, side: side * coverScale)
             // MeloX (batch 21): the shadow follows play state —
             // deep while playing (0.34 / r26 / y15), soft while
             // paused (0.18 / r14 / y8) — crossfaded by the same
             // .smooth that drives the breathing scale below.
-            .shadow(color: .black.opacity(engine.isPlaying ? 0.34 : 0.18),
-                    radius: engine.isPlaying ? 26 : 14,
-                    x: 0, y: engine.isPlaying ? 15 : 8)
-            .scaleEffect(coverScale)
+            // Batch 23: it also fades to nothing while the queue
+            // is open, so the morph carries no shadow.
+            .shadow(color: .black.opacity(
+                        showQueue ? 0 : (engine.isPlaying ? 0.34 : 0.18)),
+                    radius: showQueue ? 0 : (engine.isPlaying ? 26 : 14),
+                    x: 0, y: showQueue ? 0 : (engine.isPlaying ? 15 : 8))
+            // Batch 23: morph source — the header thumbnail in
+            // the queue state is the matching destination
+            // (isSource: false). The frame interpolation is the
+            // diagonal flight; no opacity is involved.
+            .matchedGeometryEffect(id: "queueCover",
+                                   in: coverMorphNamespace,
+                                   properties: .frame,
+                                   isSource: true)
             .animation(.smooth(duration: 0.48), value: engine.isPlaying)
             .onAppear {
                 coverScale = engine.isPlaying ? 1 : 0.74
@@ -788,39 +830,56 @@ struct PlayerView: View {
         engine.sleepRequest == nil ? "定时关闭" : "定时关闭（进行中）"
     }
 
-    // MARK: Queue state (batch 21: page switch, no morph)
+    // MARK: Queue state (batch 23: matched-geometry morph)
+
+    /// Pinned queue header: the current track's cover at 72pt is
+    /// the morph destination — the big cover flies into this frame
+    /// (MeloX referenceHeight 72; frame-tracked landing ~73pt).
+    /// The header stays pinned above the scrolling list so the
+    /// landing frame is always in the same place, including when
+    /// the user has scrolled the queue and closes it again.
+    private var queueHeader: some View {
+        HStack(spacing: 12) {
+            CoverImage(url: engine.currentTrack?.coverUrl, size: 72)
+                .matchedGeometryEffect(id: "queueCover",
+                                       in: coverMorphNamespace,
+                                       properties: .frame,
+                                       isSource: false)
+            Text("播放队列（\(engine.queue.tracks.count)）")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
+            Spacer()
+        }
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
 
     /// The queue list fills the cover zone above the shared title
     /// row. Behaviour is unchanged since batch 11: tap a row to
     /// jump (the queue stays open), the current track is
     /// highlighted and kept scrolled into view.
     private var queueList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    HStack {
-                        Text("播放队列（\(engine.queue.tracks.count)）")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                        Spacer()
-                    }
-                    .padding(.top, 12)
-                    .padding(.bottom, 4)
-                    ForEach(Array(engine.queue.tracks.enumerated()),
-                            id: \.element.id) { index, track in
-                        queueRow(index: index, track: track)
-                            .id(index)
+        VStack(spacing: 0) {
+            queueHeader
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(engine.queue.tracks.enumerated()),
+                                id: \.element.id) { index, track in
+                            queueRow(index: index, track: track)
+                                .id(index)
+                        }
                     }
                 }
-            }
-            .scrollIndicators(.hidden)
-            .onAppear {
-                proxy.scrollTo(engine.queue.cursor, anchor: .center)
-            }
-            .onChange(of: engine.queue.cursor) { _, cursor in
-                guard showQueue else { return }
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    proxy.scrollTo(cursor, anchor: .center)
+                .scrollIndicators(.hidden)
+                .onAppear {
+                    proxy.scrollTo(engine.queue.cursor, anchor: .center)
+                }
+                .onChange(of: engine.queue.cursor) { _, cursor in
+                    guard showQueue else { return }
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        proxy.scrollTo(cursor, anchor: .center)
+                    }
                 }
             }
         }
