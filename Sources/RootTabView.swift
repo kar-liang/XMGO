@@ -144,11 +144,11 @@ private struct AccountTabIconView: View {
         Group {
             if let image {
                 Image(uiImage: image)
+                    .renderingMode(.original)
                     .resizable()
                     .scaledToFill()
                     .frame(width: 28, height: 28)
                     .clipShape(Circle())
-                    .renderingMode(.original)
             } else {
                 Image(systemName: "person.crop.circle.fill")
             }
