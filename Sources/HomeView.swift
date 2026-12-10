@@ -43,11 +43,11 @@ import SwiftUI
 // scroll; MeloX's title, section picker and top-right capsule
 // stay fixed while only the feed scrolls. The system navigation
 // bar is now hidden on this root and the header is an in-flow
-// VStack above the ScrollView (capsule row + large "首页" title
-// + single-segment "推荐" bar), so it can never collapse. The
-// section bar is deliberately static, not a Picker: the feed is
-// recommendation-only (batch 8) and there is nothing to switch
-// to, so a switcher would be a fake entry.
+// VStack above the ScrollView (capsule row + large "首页" title),
+// so it can never collapse. The single-segment "推荐" bar that
+// shipped with it was removed 2026-12-10 at Yuan's request —
+// a switcher with one segment looked wrong and there is nothing
+// to switch to (feed is recommendation-only, batch 8).
 //
 // Batch 16 (0.4.3): a "now playing" row sits at the top of the feed,
 // above the first section, whenever the engine has a current track:
@@ -246,8 +246,8 @@ struct HomeView: View {
     /// MeloX-style pinned header: it sits outside the ScrollView,
     /// so it never moves while the feed scrolls underneath it.
     /// Top to bottom: the toolbar-capsule row (now-playing
-    /// waveform + account avatar), the large "首页" title, and the
-    /// single-segment bar. The whole header is opaque
+    /// waveform + account avatar) and the large "首页" title.
+    /// The whole header is opaque
     /// (.background) so scrolling content is clipped at its
     /// bottom edge, like MeloX's. The title is a plain
     /// large-title Text — exactly what the system large title
@@ -268,8 +268,6 @@ struct HomeView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
-
-            recommendationBar
         }
         .background(.background)
     }
@@ -339,32 +337,6 @@ struct HomeView: View {
                 .font(.subheadline)
                 .lineLimit(1)
         }
-    }
-
-    /// Single-segment bar in MeloX's segmented-control dress: a
-    /// light-gray rounded bar with a white "推荐" pill. It is
-    /// deliberately a static view, not a Picker — this feed is
-    /// recommendation-only (channels were removed per user
-    /// request in batch 8) and there is nothing to switch to, so
-    /// a switcher would be a fake entry. The pill sits
-    /// left-aligned, where the first segment sits.
-    private var recommendationBar: some View {
-        HStack {
-            Text("推荐")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
-                .background(.background, in: Capsule())
-                .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 2)
-        .background(Color(uiColor: .systemGray6),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
     }
 
     // MARK: Now playing row (batch 16)

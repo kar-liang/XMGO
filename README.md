@@ -545,6 +545,8 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 
 ## 第二十七批（0.5.7，已推送待构建）：0.5.6 真机反馈修复——播放图标退回 symbol 切换、MiniPlayer 随滚动收起、缓冲加载圈去掉（垫黑暂缓不动）
 
+## 第二十八批（0.5.8，已推送待构建）：首页「推荐」单段条拿掉（Yuan 2026-12-10 15:45，0.5.6 顶栏带的灰条 + 白色「推荐」小胶囊，只有一个选项看着多余）。只删 HomeView 的 recommendationBar，标题与右上胶囊不动。0.5.7 Yuan 已自行装上（15:45）。
+
 - 5. 缓冲加载圈去掉（Yuan 2026-12-10 15:29）：PlayPauseMorphLabel 的外圈 ProgressView 转圈删掉，三处（MiniPlayer、播放页、首页正在播放行）只剩图标；缓冲时图标保持不动、无任何转圈提示。isBuffering/ringSize/ringTint 参数与三处调用点的多余实参一并清理。
 
 Yuan 真机反馈（v0.5.6-89）：
