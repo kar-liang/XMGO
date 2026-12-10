@@ -62,9 +62,10 @@ struct RootTabView: View {
         .tabViewBottomAccessory {
             if playerEngine.hasCurrentTrack {
                 MiniPlayerView(
+                    onOpen: { showPlayer = true },
                     artworkTransitionID: playerTransitionID,
                     artworkTransitionNamespace: playerTransitionNamespace
-                ) { showPlayer = true }
+                )
             }
         }
         // xmgo://player deep link presents the player, like a
