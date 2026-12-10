@@ -23,10 +23,17 @@ import UIKit
 struct AccountView: View {
     @Environment(AppServices.self) private var services
     @EnvironmentObject private var accountStore: AccountStore
+    @Environment(ThemeStore.self) private var themeStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var loggingOut = false
     @State private var showLogin = false
+    @State private var showAccountSwitch = false
+    @State private var imageCacheSize: Int64?
+    @State private var dataCacheSize: Int64?
+    @State private var confirmClearImages = false
+    @State private var confirmClearData = false
+    @State private var confirmLogout = false
 
     var body: some View {
         NavigationStack {
@@ -34,8 +41,14 @@ struct AccountView: View {
                 VStack(spacing: 22) {
                     profileCard
                     if accountStore.isLoggedIn {
+                        accountGroup
                         settingsGroup
+                        storageGroup
+                        aboutGroup
                         logoutCard
+                    } else {
+                        storageGroup
+                        aboutGroup
                     }
                 }
                 .padding(.horizontal, 16)
@@ -52,8 +65,60 @@ struct AccountView: View {
             .sheet(isPresented: $showLogin) {
                 LoginView(store: accountStore)
             }
+            .sheet(isPresented: $showAccountSwitch) {
+                AccountSwitchSheet()
+            }
             .task {
                 await accountStore.refreshProfile()
+                refreshCacheSizes()
+            }
+            .confirmationDialog(
+                "清理图片缓存？",
+                isPresented: $confirmClearImages
+            ) {
+                Button("清理", role: .destructive) {
+                    Task.detached {
+                        DiskImageCache.clearAll()
+                        await MainActor.run { refreshCacheSizes() }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除已缓存的封面与头像图片，下次打开时重新下载。")
+            }
+            .confirmationDialog(
+                "清理数据缓存？",
+                isPresented: $confirmClearData
+            ) {
+                Button("清理", role: .destructive) {
+                    Task.detached {
+                        DiskCache.clearAll()
+                        await MainActor.run { refreshCacheSizes() }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除首页、订阅、历史与专辑的本地快照，下次打开时重新联网加载。")
+            }
+            .confirmationDialog(
+                "退出当前账号？",
+                isPresented: $confirmLogout
+            ) {
+                Button("退出登录", role: .destructive) {
+                    loggingOut = true
+                    Task {
+                        await accountStore.logout()
+                        services.invalidateLibrary()
+                        loggingOut = false
+                        // Batch 31: other saved accounts stay, and
+                        // logout falls through to the next one — only
+                        // dismiss when none remain.
+                        if !accountStore.isLoggedIn { dismiss() }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除当前账号的登录凭据与本机个人缓存；其他已保存的账号不受影响。")
             }
         }
     }
@@ -109,6 +174,175 @@ struct AccountView: View {
             .clipShape(Circle())
     }
 
+    // MARK: Account group (batch 31)
+
+    /// Switches between the saved accounts (sheet) — the multi-account
+    /// entry. The list, the switch and the add/delete flows live in
+    /// AccountSwitchSheet; this row only opens it.
+    private var accountGroup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("账号")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+
+            VStack(spacing: 0) {
+                Button {
+                    showAccountSwitch = true
+                } label: {
+                    settingsRow(icon: "person.2.arrow.trianglehead.counterclockwise",
+                                title: "切换账号",
+                                showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in:
+                            RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+
+    // MARK: Storage group (batch 31)
+
+    /// Device cache sizes, computed off the main thread on appear;
+    /// each row confirms before clearing and re-reads the size after.
+    private var storageGroup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("存储")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+
+            VStack(spacing: 0) {
+                Button {
+                    confirmClearImages = true
+                } label: {
+                    storageRow(icon: "photo", title: "图片缓存",
+                               sizeText: formatSize(imageCacheSize))
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 56)
+
+                Button {
+                    confirmClearData = true
+                } label: {
+                    storageRow(icon: "internaldrive", title: "数据缓存",
+                               sizeText: formatSize(dataCacheSize))
+                }
+                .buttonStyle(.plain)
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in:
+                            RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+
+    private func storageRow(icon: String, title: String, sizeText: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.body.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 28)
+            Text(title)
+                .font(.body)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+            Text(sizeText)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: About group (batch 31)
+
+    /// Version from the bundle (never hardcoded), the AGPL page and
+    /// the source link.
+    private var aboutGroup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("关于")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Image(systemName: "info.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 28)
+                    Text("版本")
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    Text(appVersionText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+
+                Divider().padding(.leading, 56)
+
+                NavigationLink {
+                    LicenseView()
+                } label: {
+                    settingsRow(icon: "doc.text", title: "许可证",
+                                showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 56)
+
+                Link(destination: URL(string: "https://github.com/kar-liang/XMGO")!) {
+                    settingsRow(icon: "chevron.left.forwardslash.chevron.right",
+                                title: "源码",
+                                showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in:
+                            RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+
+    private var appVersionText: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String
+        let build = info?["CFBundleVersion"] as? String
+        switch (short, build) {
+        case let (.some(short), .some(build)): return "\(short) (\(build))"
+        case let (.some(short), .none): return short
+        default: return "未知"
+        }
+    }
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+
+    private func formatSize(_ bytes: Int64?) -> String {
+        guard let bytes else { return "计算中…" }
+        return Self.byteFormatter.string(fromByteCount: bytes)
+    }
+
+    /// Sizes are read off the main thread (the image directory can
+    /// hold hundreds of files) and published back on it.
+    @MainActor
+    private func refreshCacheSizes() {
+        Task.detached {
+            let images = DiskImageCache.totalSize()
+            let data = DiskCache.totalSize()
+            await MainActor.run {
+                imageCacheSize = images
+                dataCacheSize = data
+            }
+        }
+    }
+
     // MARK: Settings group
 
     private var settingsGroup: some View {
@@ -136,10 +370,79 @@ struct AccountView: View {
                                 showsChevron: true)
                 }
                 .buttonStyle(.plain)
+
+                Divider().padding(.leading, 56)
+
+                // Batch 31: theme colour — six dots in the row, the
+                // current one checked and ringed; a tap re-themes the
+                // whole app at once (the root .tint reads the store)
+                // and persists.
+                HStack(spacing: 12) {
+                    Image(systemName: "paintpalette")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 28)
+                    Text("主题色")
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    ForEach(ThemeColor.allCases) { option in
+                        Button {
+                            themeStore.selectTheme(option)
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(option.color)
+                                    .frame(width: 26, height: 26)
+                                if themeStore.theme == option {
+                                    Circle()
+                                        .stroke(Color.primary, lineWidth: 2)
+                                        .frame(width: 30, height: 30)
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(option.name)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider().padding(.leading, 56)
+
+                // Batch 31: appearance override — system / light /
+                // dark. System passes nil to .preferredColorScheme.
+                HStack(spacing: 12) {
+                    Image(systemName: "moon.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 28)
+                    Text("深色模式")
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    Picker("深色模式", selection: appearanceBinding) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground), in:
                             RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
+    }
+
+    private var appearanceBinding: Binding<AppAppearance> {
+        Binding(get: { themeStore.appearance },
+                set: { themeStore.selectAppearance($0) })
     }
 
     private func settingsRow(icon: String, title: String,
@@ -147,7 +450,7 @@ struct AccountView: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.body.weight(.medium))
-                .foregroundStyle(.red)
+                .foregroundStyle(Color.accentColor)
                 .frame(width: 28)
             Text(title)
                 .font(.body)
@@ -167,14 +470,11 @@ struct AccountView: View {
     // MARK: Logout card
 
     private var logoutCard: some View {
+        // Batch 31: the tap only asks; the actual logout runs from
+        // the confirmation dialog in body (logout + invalidateLibrary
+        // + dismiss only when no saved account remains).
         Button(role: .destructive) {
-            loggingOut = true
-            Task {
-                await accountStore.logout()
-                services.invalidateLibrary()
-                loggingOut = false
-                dismiss()
-            }
+            confirmLogout = true
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "rectangle.portrait.and.arrow.right")
@@ -283,6 +583,17 @@ struct PlaybackSettingsFormView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            // Batch 31: preload the next episode. The engine resolves
+            // the immediate next track and prepares its player item
+            // while the current one plays, so advancing skips the
+            // resolve wait; off keeps the old resolve-on-advance
+            // behaviour. Only the immediate next track is prefetched.
+            Section("预加载") {
+                Toggle("预加载下一集", isOn: preloadBinding)
+                Text("当前集开始播放后，提前准备好下一集，切集时等待更短；关掉后切集时才解析。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             // Batch 11: the seek-step section and the 播放方式 section
             // (loop mode / auto-next) were removed with those features;
             // playback is fixed sequential now.
@@ -308,6 +619,11 @@ struct PlaybackSettingsFormView: View {
     private var outroBinding: Binding<Int> {
         Binding(get: { settingsStore.global.skipOutroSeconds },
                 set: { value in settingsStore.updateGlobal { $0.skipOutroSeconds = value } })
+    }
+
+    private var preloadBinding: Binding<Bool> {
+        Binding(get: { settingsStore.preloadNext },
+                set: { settingsStore.setPreloadNext($0) })
     }
 
 }

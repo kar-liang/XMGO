@@ -24,8 +24,13 @@ import Security
 /// - queryQuota validation inside commit() — that was the free-quota
 ///   system this rewrite drops. A committed candidate is format-validated
 ///   by Credentials itself; the first profile refresh surfaces expiry.
-/// - Multiple accounts, primary/active switching, archive restore, the
+/// - Upstream's primary/active switching, archive restore, the
 ///   credential-cleanup journal and the usage-settlement machinery.
+///   Batch 31 adds a small local multi-account layer instead (a
+///   Keychain list of saved accounts + a current-account pointer):
+///   switching swaps the live credentials and re-fetches the profile
+///   and library for the new account; the journal / archive / quota
+///   machinery stays dropped.
 ///
 /// Cookie handling: neither upstream nor this port keeps a separate
 /// cookie jar. The persisted secret IS the Credentials JSON
@@ -143,17 +148,42 @@ final class AccountStore: ObservableObject, CredentialsProvider {
     /// AccountService.smsLogin).
     let login = LoginService()
 
+    /// Batch 31: the saved accounts, shown in the switch sheet.
+    /// Published so the sheet's list updates when an account is
+    /// added, removed or renamed by a profile refresh.
+    @Published private(set) var savedAccounts: [SavedAccount] = []
+
     private let secrets: CredentialStore
     private let defaults: UserDefaults
     private let credentialsBox = CredentialsBox()
 
-    /// Single fixed secret key (upstream used a per-write UUID ref under a
-    /// per-install prefix; a single account needs only one slot).
-    private static let secretKey = "xmgo.account.credentials.v1"
-    /// Non-secret account record in UserDefaults: {uid, identity,
-    /// deviceHint} — the single-account remnant of upstream's accounts map.
-    private static let metaKey = "xmgo.account.meta.v1"
+    /// Batch 31: the whole account list lives in one Keychain item
+    /// (JSON array of SavedAccount, each carrying its own Credentials
+    /// JSON as `secret`) — one read/write instead of one item per
+    /// account, and deleting an entry deletes its secret with it.
+    /// The current account is a plain UserDefaults pointer (uid).
+    private static let accountsKey = "xmgo.accounts.v1"
+    private static let currentUidKey = "xmgo.account.currentUid.v1"
+    /// Legacy single-account keys (pre-0.6.0): read once for
+    /// migration, then deleted; see load().
+    private static let legacySecretKey = "xmgo.account.credentials.v1"
+    private static let legacyMetaKey = "xmgo.account.meta.v1"
 
+    /// One saved account: its Credentials JSON (`secret`) plus the
+    /// nickname last seen on its profile (nil until the first
+    /// refresh for that account — the switch sheet falls back to
+    /// showing the UID).
+    struct SavedAccount: Codable, Equatable, Identifiable {
+        var uid: String
+        var nickname: String?
+        var secret: String
+        var id: String { uid }
+    }
+
+    /// Non-secret account record in UserDefaults: {uid, identity,
+    /// deviceHint} — the single-account remnant of upstream's
+    /// accounts map. Kept only to validate the legacy secret during
+    /// the one-time migration in load().
     private struct Meta: Codable {
         let uid: String
         let identity: String
@@ -199,40 +229,87 @@ final class AccountStore: ObservableObject, CredentialsProvider {
         try XmlyClient(credentialsProvider: self)
     }
 
-    // MARK: load (upstream AccountService.load, single account)
+    // MARK: load (upstream AccountService.load, multi-account)
 
+    /// Restores the saved accounts and activates the pointer's
+    /// account. One-time migration: a pre-0.6.0 install has only the
+    /// legacy single secret (+ meta); it is folded into the list as
+    /// its first entry and the legacy keys are deleted, so the old
+    /// login survives the upgrade untouched.
     func load() throws {
         if loaded { return }
-        let secret: String?
+        if let list = try readAccounts() {
+            savedAccounts = list
+            let currentUid = defaults.string(forKey: Self.currentUidKey)
+            let entry = list.first { $0.uid == currentUid } ?? list.first
+            guard let entry else {
+                // Empty list: nothing saved (a previous logout left
+                // the pointer behind, or a corrupt write was dropped).
+                defaults.removeObject(forKey: Self.currentUidKey)
+                loaded = true
+                return
+            }
+            do {
+                let restored = try Credentials.parse(.string(entry.secret))
+                credentialsBox.set(restored)
+                defaults.set(restored.uid, forKey: Self.currentUidKey)
+                credentialMissing = false
+            } catch {
+                // The saved secret for the current account no longer
+                // parses: keep the list (other accounts may be fine)
+                // and surface the missing-credential state, exactly
+                // like the old single-account path did.
+                credentialMissing = true
+            }
+            loaded = true
+            Task { await refreshProfile() }
+            return
+        }
+        // No list yet: try the legacy single secret.
+        let legacySecret: String?
         do {
-            secret = try secrets.read(Self.secretKey)
+            legacySecret = try secrets.read(Self.legacySecretKey)
         } catch {
             throw AccountException(code: "credential_read_failed",
                                    message: "无法读取安全凭据，原资料已保留")
         }
-        let meta = readMeta()
-        guard let secret else {
+        let legacyMeta = readMeta()
+        guard let legacySecret else {
             // Upstream: a referenced account whose secret is gone is
             // "missing credentials", not corruption.
-            credentialMissing = meta != nil
+            credentialMissing = legacyMeta != nil
             loaded = true
             return
         }
         let restored: Credentials
         do {
-            restored = try Credentials.parse(.string(secret))
+            restored = try Credentials.parse(.string(legacySecret))
         } catch {
             throw AccountException(code: "credential_invalid",
                                    message: "安全凭据无效，请重新登录")
         }
-        if let meta {
-            guard restored.identity == meta.identity, restored.uid == meta.uid else {
+        if let legacyMeta {
+            guard restored.identity == legacyMeta.identity,
+                  restored.uid == legacyMeta.uid else {
                 throw AccountException(code: "credential_invalid",
                                        message: "安全凭据与账号资料不一致")
             }
-        } else {
-            writeMeta(for: restored)
         }
+        // Fold the legacy account into the new list and drop the old
+        // keys; a failed list write keeps the legacy keys so the next
+        // launch can retry the migration instead of losing the login.
+        let migrated = SavedAccount(uid: restored.uid, nickname: nil,
+                                    secret: legacySecret)
+        do {
+            try persistAccounts([migrated])
+        } catch {
+            throw AccountException(code: "credential_write_failed",
+                                   message: "安全凭据未能保存，原账号已保留")
+        }
+        try? secrets.delete(Self.legacySecretKey)
+        defaults.removeObject(forKey: Self.legacyMetaKey)
+        savedAccounts = [migrated]
+        defaults.set(restored.uid, forKey: Self.currentUidKey)
         credentialsBox.set(restored)
         credentialMissing = false
         loaded = true
@@ -242,30 +319,106 @@ final class AccountStore: ObservableObject, CredentialsProvider {
     // MARK: commit (upstream AccountService.commit, minus quota)
 
     /// Saves credentials returned by LoginService.verifySms (or a future
-    /// import path) as the one account. The secret is written first and
-    /// verified by read-back before any state changes, so a failed write
-    /// leaves the previous account untouched (upstream's ordering).
+    /// import path). Batch 31: the credentials are *appended* to the
+    /// saved list (or replace that uid's entry on re-login) and become
+    /// the current account — the old single-account behaviour of
+    /// overwriting the one stored account is gone. The list is written
+    /// first and verified by read-back before any state changes, so a
+    /// failed write leaves the previous account untouched (upstream's
+    /// ordering).
     func commit(_ newCredentials: Credentials) throws {
         let encoded = String(
             data: try JSONEncoder().encode(newCredentials), encoding: .utf8) ?? ""
+        var list = (try? readAccounts()) ?? []
+        if let index = list.firstIndex(where: { $0.uid == newCredentials.uid }) {
+            list[index].secret = encoded
+        } else {
+            list.append(SavedAccount(uid: newCredentials.uid, nickname: nil,
+                                     secret: encoded))
+        }
         do {
-            try secrets.write(Self.secretKey, encoded)
-            guard try secrets.read(Self.secretKey) == encoded else {
-                throw AccountException(code: "credential_write_failed",
-                                       message: "安全凭据未能保存，原账号已保留")
-            }
+            try persistAccounts(list)
         } catch let error as AccountException {
             throw error
         } catch {
             throw AccountException(code: "credential_write_failed",
                                    message: "安全凭据未能保存，原账号已保留")
         }
-        writeMeta(for: newCredentials)
+        savedAccounts = list
+        defaults.set(newCredentials.uid, forKey: Self.currentUidKey)
         credentialsBox.set(newCredentials)
         credentialMissing = false
         expired = false
         profile = nil
         Task { await refreshProfile() }
+    }
+
+    /// Batch 31: switches the live session to an already-saved
+    /// account. Only the pointer and the live credentials change
+    /// here; the caller re-fetches the library for the new identity
+    /// (AccountView calls services.invalidateLibrary()). The playback
+    /// queue and the player are untouched.
+    func switchAccount(uid: String) throws {
+        guard let entry = savedAccounts.first(where: { $0.uid == uid }) else {
+            throw AccountException(code: "account_not_found",
+                                   message: "该账号未保存，请重新登录")
+        }
+        guard uid != credentials?.uid else { return }
+        let restored: Credentials
+        do {
+            restored = try Credentials.parse(.string(entry.secret))
+        } catch {
+            throw AccountException(code: "credential_invalid",
+                                   message: "安全凭据无效，请重新登录")
+        }
+        defaults.set(uid, forKey: Self.currentUidKey)
+        credentialsBox.set(restored)
+        credentialMissing = false
+        expired = false
+        profile = nil
+        Task { await refreshProfile() }
+    }
+
+    /// Batch 31: drops one saved account — its secret (the list entry
+    /// itself) and its on-disk personal snapshots. When the removed
+    /// account was current, the first remaining account becomes
+    /// current; when none remain, the store lands in the logged-out
+    /// state. Best-effort on the list write: a failed write leaves
+    /// the entry for the next launch, but the live state is already
+    /// moved on so the UI never shows a half-removed account.
+    func removeAccount(uid: String) {
+        guard let index = savedAccounts.firstIndex(where: { $0.uid == uid }) else { return }
+        let entry = savedAccounts[index]
+        let wasCurrent = credentials?.uid == uid
+        var identity: String?
+        if let parsed = try? Credentials.parse(.string(entry.secret)) {
+            identity = parsed.identity
+        }
+        savedAccounts.remove(at: index)
+        try? persistAccounts(savedAccounts)
+        if let identity {
+            DiskCache.deletePersonalSnapshots(identity: identity)
+        }
+        guard wasCurrent else { return }
+        if let next = savedAccounts.first {
+            defaults.set(next.uid, forKey: Self.currentUidKey)
+            if let restored = try? Credentials.parse(.string(next.secret)) {
+                credentialsBox.set(restored)
+                credentialMissing = false
+                expired = false
+                profile = nil
+                Task { await refreshProfile() }
+                return
+            }
+            // The next account's secret is unusable: fall through to
+            // the logged-out state rather than activating a broken one.
+            credentialMissing = true
+        } else {
+            defaults.removeObject(forKey: Self.currentUidKey)
+        }
+        credentialsBox.set(nil)
+        profile = nil
+        expired = false
     }
 
     /// Full SMS login completion: verify the code, then commit.
@@ -278,6 +431,8 @@ final class AccountStore: ObservableObject, CredentialsProvider {
 
     /// Upstream AccountProfiles refresh: optional data — failures are
     /// swallowed, except login_expired which flips the expired flag.
+    /// Batch 31: a fetched nickname is written back into the saved
+    /// entry so the switch sheet can show names, not just UIDs.
     func refreshProfile() async {
         guard let credentials = credentialsBox.value else { return }
         do {
@@ -286,6 +441,13 @@ final class AccountStore: ObservableObject, CredentialsProvider {
             let fetched = try await client.userProfile(uid: credentials.uid)
             if credentialsBox.value?.identity == credentials.identity {
                 profile = fetched
+                if let nickname = fetched.nickname,
+                   let index = savedAccounts.firstIndex(
+                    where: { $0.uid == credentials.uid }),
+                   savedAccounts[index].nickname != nickname {
+                    savedAccounts[index].nickname = nickname
+                    try? persistAccounts(savedAccounts)
+                }
             }
         } catch let error as XmlyException where error.code == "login_expired" {
             if credentialsBox.value?.identity == credentials.identity {
@@ -296,42 +458,58 @@ final class AccountStore: ObservableObject, CredentialsProvider {
         }
     }
 
-    // MARK: logout (upstream remove, single account)
+    // MARK: logout (upstream remove, multi-account)
 
+    /// Batch 31: removes the *current* account only (its secret and
+    /// its personal snapshots). Other saved accounts stay, and the
+    /// first of them becomes current; only when none remain does the
+    /// store land in the logged-out state. The playback queue and the
+    /// player are untouched.
     func logout() async {
         // Batch 25: drop this account's on-disk personal snapshots
         // (home feed + library segments) so nothing of it can be
         // read back by the logged-out state afterwards. Album
         // snapshots are public catalogue data and are kept.
-        let identity = credentials?.identity
         login.clear()
-        try? secrets.delete(Self.secretKey)
-        defaults.removeObject(forKey: Self.metaKey)
-        credentialsBox.set(nil)
-        profile = nil
-        credentialMissing = false
-        expired = false
-        if let identity {
-            DiskCache.deletePersonalSnapshots(identity: identity)
-        }
+        guard let uid = credentials?.uid else { return }
+        removeAccount(uid: uid)
     }
 
     // MARK: account record
 
-    private func readMeta() -> Meta? {
-        guard let data = defaults.data(forKey: Self.metaKey) else { return nil }
-        return try? JSONDecoder().decode(Meta.self, from: data)
+    /// Reads the saved list; nil when nothing was ever stored.
+    /// Throws when the stored item is present but undecodable, so a
+    /// corrupt list is surfaced instead of silently falling back to
+    /// the (already migrated-away) legacy keys.
+    private func readAccounts() throws -> [SavedAccount]? {
+        guard let raw = try secrets.read(Self.accountsKey) else { return nil }
+        guard let data = raw.data(using: .utf8),
+              let list = try? JSONDecoder().decode([SavedAccount].self, from: data) else {
+            throw AccountException(code: "credential_invalid",
+                                   message: "已保存的账号列表无效，请重新登录")
+        }
+        return list
     }
 
-    private func writeMeta(for credentials: Credentials) {
-        let deviceId = credentials.deviceId
-        let hint = deviceId.count <= 4
-            ? "****"
-            : "…" + String(deviceId.suffix(4))
-        let meta = Meta(uid: credentials.uid, identity: credentials.identity,
-                        deviceHint: hint)
-        if let data = try? JSONEncoder().encode(meta) {
-            defaults.set(data, forKey: Self.metaKey)
+    /// Writes the list and verifies by read-back (upstream's
+    /// write + verify ordering, applied to the whole list).
+    private func persistAccounts(_ list: [SavedAccount]) throws {
+        let data = try JSONEncoder().encode(list)
+        guard let encoded = String(data: data, encoding: .utf8) else {
+            throw AccountException(code: "credential_write_failed",
+                                   message: "安全凭据未能保存，原账号已保留")
         }
+        try secrets.write(Self.accountsKey, encoded)
+        guard try secrets.read(Self.accountsKey) == encoded else {
+            throw AccountException(code: "credential_write_failed",
+                                   message: "安全凭据未能保存，原账号已保留")
+        }
+    }
+
+    /// Legacy single-account meta (pre-0.6.0), read only for the
+    /// one-time migration in load().
+    private func readMeta() -> Meta? {
+        guard let data = defaults.data(forKey: Self.legacyMetaKey) else { return nil }
+        return try? JSONDecoder().decode(Meta.self, from: data)
     }
 }

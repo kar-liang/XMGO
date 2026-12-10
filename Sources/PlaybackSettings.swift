@@ -163,12 +163,24 @@ final class PlaybackSettingsStore {
         persistSleepPreset()
     }
 
+    /// Batch 31: preload the next episode (default on). Separate key
+    /// from the PlaybackSettings JSON so older builds simply ignore
+    /// it; read with object(forKey:) because bool(forKey:) cannot
+    /// tell "absent" from "off".
+    private(set) var preloadNext: Bool
+
+    func setPreloadNext(_ value: Bool) {
+        preloadNext = value
+        defaults.set(value, forKey: Self.preloadKey)
+    }
+
     @ObservationIgnored private var recommendations: [String: AlbumSkipRecommendation] = [:]
     @ObservationIgnored private let defaults: UserDefaults
 
     private static let globalKey = "xmgo.playback.settings.v1"
     private static let albumKey = "xmgo.playback.albumOverrides.v1"
     private static let sleepKey = "xmgo.playback.sleepPreset.v1"
+    private static let preloadKey = "xmgo.playback.preloadNext.v1"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -191,6 +203,7 @@ final class PlaybackSettingsStore {
         } else {
             sleepPreset = SleepRequest()
         }
+        preloadNext = defaults.object(forKey: Self.preloadKey) as? Bool ?? true
     }
 
     // MARK: Global

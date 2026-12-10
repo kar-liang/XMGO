@@ -13,7 +13,10 @@ import SwiftUI
 //
 // Batch 21 (item 6) layout, modelled on MeloX's comment sheet: a
 // light-grey page (systemGroupedBackground) holding white 24pt-radius
-// cards. The page carries its own header — centred title + a round
+// cards. Batch 31: the card fill is now the semantic
+// secondarySystemGroupedBackground (same light colour in light mode,
+// dark in dark mode) — the hardcoded white left .primary text
+// unreadable in dark mode. The page carries its own header — centred title + a round
 // ✕ close button (main list) or a round back chevron (replies) — so
 // the system navigation bar is hidden in both containers this view
 // can land in (push today, sheet after the PlayerView switch); the
@@ -277,7 +280,7 @@ struct TrackCommentsView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white,
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
     }
 
@@ -292,7 +295,7 @@ struct TrackCommentsView: View {
             description: Text("这集还没有评论。"))
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .background(Color.white,
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
     }
 
@@ -328,7 +331,7 @@ struct TrackCommentsView: View {
                 }
             }
         }
-        .background(Color.white,
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
     }
 
@@ -467,7 +470,7 @@ struct TrackCommentRepliesView: View {
                 .padding(.horizontal, CommentsStyle.cardPadding)
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.white,
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
                             in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
                 if let statusText {
                     Text(statusText)
@@ -482,7 +485,7 @@ struct TrackCommentRepliesView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 18)
                         .frame(maxWidth: .infinity)
-                        .background(Color.white,
+                        .background(Color(uiColor: .secondarySystemGroupedBackground),
                                     in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
                 } else {
                     repliesCard
@@ -528,7 +531,7 @@ struct TrackCommentRepliesView: View {
                 }
             }
         }
-        .background(Color.white,
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: CommentsStyle.cardRadius))
     }
 

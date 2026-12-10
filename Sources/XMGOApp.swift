@@ -37,6 +37,16 @@ struct XMGOApp: App {
     /// appears on cold start only — returning from the background
     /// never re-triggers it (no scenePhase involvement).
     @State private var showSplash = true
+    /// Batch 31: the runtime theme (colour + light/dark override),
+    /// created once here and injected at the root so the account
+    /// page's pickers and every Color.accentColor use site share it.
+    /// Created in init() like RootTabView's stores — a @MainActor
+    /// store must not be built in a property default expression.
+    @State private var themeStore: ThemeStore
+
+    init() {
+        _themeStore = State(initialValue: ThemeStore())
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -48,6 +58,7 @@ struct XMGOApp: App {
                         .zIndex(1)
                 }
             }
+            .environment(themeStore)
             .onOpenURL { url in
                 guard url.scheme == "xmgo", url.host == "player" else { return }
                 NotificationCenter.default.post(name: .xmgoOpenPlayer, object: nil)
@@ -68,7 +79,12 @@ struct XMGOApp: App {
             // view also forces the tint explicitly. Every
             // .accentColor / default-tint use site then resolves to
             // the splash orange #E9552D without touching any of them.
-            .tint(Color("AccentColor"))
+            // Batch 31: the tint is now the runtime theme colour
+            // (orange #E9552D by default) and the appearance override
+            // rides along — nil follows the system. The AccentColor
+            // asset stays as the build-time fallback only.
+            .tint(themeStore.accent)
+            .preferredColorScheme(themeStore.preferredColorScheme)
         }
     }
 }

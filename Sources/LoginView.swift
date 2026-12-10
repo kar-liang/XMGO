@@ -4,9 +4,18 @@ import SwiftUI
 /// code → logged-in state via AccountStore. Visual polish is deferred;
 /// the flow wiring (sendSms → optional Geetest → verifySms → commit →
 /// profile refresh) is the deliverable.
+///
+/// Batch 31: `forceLoginForm` shows the login form even while another
+/// account is current, for the switch sheet's "添加账号" — commit
+/// appends the new account to the saved list instead of replacing
+/// the current one, so the form must not fall through to the
+/// logged-in section.
 struct LoginView: View {
     @ObservedObject var store: AccountStore
     @Environment(\.dismiss) private var dismiss
+
+    /// When true, always show the SMS login form (add-account flow).
+    var forceLoginForm = false
 
     @State private var mobile = ""
     @State private var code = ""
@@ -19,7 +28,7 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let credentials = store.credentials {
+                if let credentials = store.credentials, !forceLoginForm {
                     loggedInSection(credentials)
                 } else {
                     loginSection

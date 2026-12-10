@@ -547,11 +547,22 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 
 ## 第二十八批（0.5.8，已推送待构建）：首页「推荐」单段条拿掉（Yuan 2026-12-10 15:45，0.5.6 顶栏带的灰条 + 白色「推荐」小胶囊，只有一个选项看着多余）。只删 HomeView 的 recommendationBar，标题与右上胶囊不动。0.5.7 Yuan 已自行装上（15:45）。
 
-## 第二十九批（0.5.9，已推送待构建）：队列页标题改专辑名（Yuan 2026-12-10 16:17，圈图）。PlayerView.queueHeader 的「播放队列（N）」改成当前在播专辑名 + 集数，只显示专辑名，如「凡人修仙传之仙界篇 | 北冥有声倾情多播」，集数不要（Yuan 2026-12-10 16:17 同日追加）；专辑名取 Track.album（目录解码时由 album_title 或父专辑标题填入）；取不到时回退「播放队列」。只改 PlayerView.swift。
+## 第二十九批（0.5.9，已交付 v0.5.9-93）：队列页标题改专辑名（Yuan 2026-12-10 16:17，圈图）。PlayerView.queueHeader 的「播放队列（N）」改成当前在播专辑名 + 集数，只显示专辑名，如「凡人修仙传之仙界篇 | 北冥有声倾情多播」，集数不要（Yuan 2026-12-10 16:17 同日追加）；专辑名取 Track.album（目录解码时由 album_title 或父专辑标题填入）；取不到时回退「播放队列」。只改 PlayerView.swift。
 
-## 第三十批（0.5.9，已推送待构建）：首页加更多行（Yuan 2026-12-10 16:19）。首页接口默认流本身只有热播榜、精彩推荐两行（已核对原版，只处理 pageTab / rankingLists / feedStream / contentPool 四种模块，无漏掉的分区），更多行从别的接口拿：
+## 第三十批（0.5.9，已交付 v0.5.9-93）：首页加更多行（Yuan 2026-12-10 16:19）。首页接口默认流本身只有热播榜、精彩推荐两行（已核对原版，只处理 pageTab / rankingLists / feedStream / contentPool 四种模块，无漏掉的分区），更多行从别的接口拿：
 - 频道合并（已做，本地未推）：HomeFeedStore.load() 默认频道先上屏，再顺序拉其余频道 home(pageId:)，分区逐个追加，标题加「频道名 · 分区名」前缀区分同名分区；单频道失败静默跳过；快照写合并后的完整内容。只改 HomeView.swift。
-- 分类热门、更多榜单（已做，本地未推）：榜单 rankTabs/rankElements 已移植进 XmlyDiscovery.swift（模型在 Models.swift），新建 HomeExtraSections.swift 两个 helper——分类热门（browse.categories + albums sort 3 最多播放，前 5 个分类、一行一个分类名）、更多榜单（已移植的 XmlyRanking.hot()，一行一个分类热榜，最多 5 行，丢弃回退到全站榜的重复行）；rankTabs/rankElements 未用于首页行（上游首页榜单行本身就是 hot()，前者是发现页榜单浏览器用的，留待以后）。HomeFeedStore.load() 已接线：频道分区后追加两类行、按标题去重、快照写合并后的完整内容。 **构建修（2026-12-10 17:48）：0.5.9 第 3 次尝试 1 分 08 秒真编译失败，3 条错误全在 HomeExtraSections.swift（:23/:78/:79 调 services.browse()/ranking()），AppServices 是 @MainActor，普通 enum 调不了；修法：enum 加 @MainActor（只被已是 @MainActor 的 HomeFeedStore.load() 调用，行为不变）。前两次失败是 runner 容量不足，与代码无关。**
+- 分类热门、更多榜单（已做，本地未推）：榜单 rankTabs/rankElements 已移植进 XmlyDiscovery.swift（模型在 Models.swift），新建 HomeExtraSections.swift 两个 helper——分类热门（browse.categories + albums sort 3 最多播放，前 5 个分类、一行一个分类名）、更多榜单（已移植的 XmlyRanking.hot()，一行一个分类热榜，最多 5 行，丢弃回退到全站榜的重复行）；rankTabs/rankElements 未用于首页行（上游首页榜单行本身就是 hot()，前者是发现页榜单浏览器用的，留待以后）。HomeFeedStore.load() 已接线：频道分区后追加两类行、按标题去重、快照写合并后的完整内容。 **构建修（2026-12-10 17:48）：0.5.9 第 3 次尝试 1 分 08 秒真编译失败，3 条错误全在 HomeExtraSections.swift（:23/:78/:79 调 services.browse()/ranking()），AppServices 是 @MainActor，普通 enum 调不了；修法：enum 加 @MainActor（只被已是 @MainActor 的 HomeFeedStore.load() 调用，行为不变）。前两次失败是 runner 容量不足，与代码无关。** **已交付（2026-12-10 18:21）：修后运行 #93 第 1 次尝试又因容量排队 15 分钟被取消，第 2 次尝试 18:09 重跑，18:21 成功，Release v0.5.9-93，IPA 已核验（0.5.9、「喜马 Lite」、com.karliang.xmgo、UIBackgroundModes 含 audio、无 PlugIns）并直接发聊天。Yuan 2026-12-10 19:45 真机确认三项全过：队列页标题专辑名、首页新增三类行、首页打开速度。**
+
+## 第三十一批（0.6.0，本地已做待构建）：设置页完善（Yuan 2026-12-10 19:52）。账号页分四组：外观 / 存储 / 账号 / 关于。
+
+- 主题色：新建 ThemeStore.swift，6 色（橙 #E9552D 默认、红 #E53935、蓝 #2E7CF6、绿 #1FA47A、紫 #7C5CFC、玫红 #E84393），存 UserDefaults（xmgo.themeColor.v1）；根视图 .tint 改读动态主题色，全仓不再引用静态 AccentColor 资源（启动图仍用自己的 SplashOrange）；设置行图标 .red 改跟主题色；「我的」页头像 1pt 圆框自动跟随。退出登录卡的红保留 destructive 语义红，未跟主题色。
+- 深色模式：ThemeStore 三档（跟随系统 / 浅色 / 深色，xmgo.appearance.v1），根视图挂 .preferredColorScheme（系统档传 nil）。评论页 6 处白卡底改 secondarySystemGroupedBackground；其余写死白/黑都在播放页/专辑页深色氛围背景上，未动。深色下全 App 逐页效果待真机验证。
+- 缓存清理：DiskCache / DiskImageCache 各加 totalSize() 与 clearAll()（图片缓存同时清内存 NSCache，只删各自目录文件）。账号页「存储」组两行（图片缓存 / 数据缓存），右端显示占用（ByteCountFormatter），点行弹确认框，清完重算显示 0 KB；大小页面出现时异步算。
+- 账号切换：AccountStore 钥匙串改存账号列表（xmgo.accounts.v1，每项 uid + 昵称 + 凭据 JSON）+ 当前指针（xmgo.account.currentUid.v1）；load() 带一次性迁移，老单账号密钥折进列表后删旧 key。新增 switchAccount / removeAccount；commit 追加进列表（同 uid 覆盖）并切为当前账号；logout 只删当前账号，有剩余时自动切下一个，删空才回未登录态。切换账号 sheet（AccountSwitchSheet.swift）：列表打勾、点切换（换凭据 + 刷资料 + invalidateLibrary 重拉「我的」与历史）、添加账号（LoginView 加 forceLoginForm 参数，已登录态也显示短信登录表单）、左滑删除（删凭据 + 该账号个人磁盘快照，有确认框）。切号不碰播放器与播放队列；切号后旧账号个人快照按既有 refreshIfNeeded 行为删除。添加账号登录成功关 sheet：靠保存数增长或当前 UID 变化（重复登录已保存账号也能关）。
+- 关于组：版本行读 Bundle 的 CFBundleShortVersionString + CFBundleVersion；许可证行进 LicenseView.swift（AGPL 简要说明 + 链到上游 LICENSE，因仓库根目录暂无 LICENSE 文件）；源码行 Link 到 https://github.com/kar-liang/XMGO。
+- 退出登录二次确认：点卡先弹确认框，确认后走原流程；有剩余账号时留在账号页显示新当前账号，只有删空才 dismiss。
+- 预加载下一集（Yuan 2026-12-10 19:57 追加）：播放设置加开关（xmgo.playback.preloadNext.v1，默认开）。当前集起播后后台 resolve 紧邻下一集并建好 AVPlayerItem（含 loadValuesAsynchronously 预热），只预取一集；切集时集 id + 音质一致则直接用预取 item 跳过 resolve，否则丢弃重解析；预取失败静默；切集/换队/停止/删队时丢弃。音质切换会丢弃音质不一致的预取 item。
+
 
 - 5. 缓冲加载圈去掉（Yuan 2026-12-10 15:29）：PlayPauseMorphLabel 的外圈 ProgressView 转圈删掉，三处（MiniPlayer、播放页、首页正在播放行）只剩图标；缓冲时图标保持不动、无任何转圈提示。isBuffering/ringSize/ringTint 参数与三处调用点的多余实参一并清理。
 

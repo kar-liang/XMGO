@@ -80,6 +80,35 @@ enum DiskCache {
         try? FileManager.default.removeItem(at: url)
     }
 
+    /// Batch 31: total bytes of the snapshot files (0 when the
+    /// directory is missing), for the account page's storage rows.
+    static func totalSize() -> Int64 {
+        guard let dir = directory,
+              let names = try? FileManager.default.contentsOfDirectory(
+                atPath: dir.path) else { return 0 }
+        var total: Int64 = 0
+        for name in names {
+            let file = dir.appendingPathComponent(name)
+            if let size = try? FileManager.default.attributesOfItem(
+                atPath: file.path)[.size] as? NSNumber {
+                total += size.int64Value
+            }
+        }
+        return total
+    }
+
+    /// Batch 31: drops every snapshot file (the directory itself
+    /// stays). Only touches this cache's own directory — never the
+    /// Keychain and never UserDefaults settings.
+    static func clearAll() {
+        guard let dir = directory,
+              let names = try? FileManager.default.contentsOfDirectory(
+                atPath: dir.path) else { return }
+        for name in names {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+
     /// Deletes every snapshot whose key starts with the prefix
     /// (used to drop one account's personal snapshots on logout /
     /// account switch; album snapshots carry no identity and are

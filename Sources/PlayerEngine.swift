@@ -296,6 +296,21 @@ final class PlayerEngine {
     @ObservationIgnored var queueExtender: (@MainActor () async -> [Track]?)?
     @ObservationIgnored private var queueExtensionInFlight = false
 
+    /// Batch 31: the preloaded next episode — the resolved audio and
+    /// its prepared AVPlayerItem for the track right after the
+    /// cursor, built while the current track plays. loadCurrent
+    /// consumes it (skipping the resolve round-trip) when the advance
+    /// lands on that track at the same quality; anything else
+    /// discards it. Only ever the immediate next track.
+    @ObservationIgnored private var prefetched: PrefetchedItem?
+
+    private struct PrefetchedItem {
+        let trackId: String
+        let quality: String?
+        let audio: ResolvedAudio
+        let item: AVPlayerItem
+    }
+
     // Playback internals.
     @ObservationIgnored private let player = AVPlayer()
     @ObservationIgnored private let policy: PlaybackPolicy
@@ -458,6 +473,9 @@ final class PlayerEngine {
         }
         queue.tracks.insert(track, at: queue.cursor + 1)
         persistSession()
+        // Batch 31: the insert changes what "next" is — drop any
+        // prefetched item for the old next track.
+        discardPrefetch()
     }
 
     /// Appends a track to the queue (upstream addToQueue).
@@ -471,10 +489,16 @@ final class PlayerEngine {
         guard !queue.tracks.contains(where: { $0.id == track.id }) else { return }
         queue.tracks.append(track)
         persistSession()
+        // Batch 31: appending at the end can create a next track
+        // where there was none — start a prefetch for it.
+        maybePrefetchNext()
     }
 
     func removeFromQueue(at index: Int) {
         guard queue.tracks.indices.contains(index) else { return }
+        // Batch 31: indices shift, so the prefetched "next" may no
+        // longer be next.
+        discardPrefetch()
         let removingCurrent = index == queue.cursor
         if removingCurrent { saveProgressForCurrent() }
         queue.tracks.remove(at: index)
@@ -499,6 +523,7 @@ final class PlayerEngine {
     func stop() {
         epoch += 1
         wantsPlayback = false
+        discardPrefetch()
         player.pause()
         player.replaceCurrentItem(with: nil)
         queue = PlaybackQueue()
@@ -782,6 +807,20 @@ final class PlayerEngine {
         // Batch 11: the persisted quality preference rides along on
         // every resolve (nil = automatic best tier).
         let preferredQuality = settings.global.preferredQuality
+        // Batch 31: a prefetched item for exactly this track at this
+        // quality skips the resolve round-trip entirely — the advance
+        // then only swaps the item. Anything else (different track,
+        // changed quality, switch off) is discarded, never reused,
+        // and the resolve below runs as before.
+        if settings.preloadNext,
+           let pre = prefetched,
+           pre.trackId == track.id, pre.quality == preferredQuality {
+            prefetched = nil
+            apply(audio: pre.audio, startPosition: startPosition,
+                  manualReplay: manualReplay, prebuiltItem: pre.item)
+            return
+        }
+        prefetched = nil
         Task { [weak self] in
             do {
                 let audio = try await client.resolve(
@@ -797,17 +836,10 @@ final class PlayerEngine {
         }
     }
 
-    private func apply(audio: ResolvedAudio, startPosition: Double?, manualReplay: Bool) {
+    private func apply(audio: ResolvedAudio, startPosition: Double?, manualReplay: Bool,
+                       prebuiltItem: AVPlayerItem? = nil) {
         currentQuality = audio.actualQuality
-        let item: AVPlayerItem
-        if audio.headers.isEmpty {
-            item = AVPlayerItem(url: audio.uri)
-        } else {
-            let asset = AVURLAsset(
-                url: audio.uri,
-                options: ["AVURLAssetHTTPHeaderFieldsKey": audio.headers])
-            item = AVPlayerItem(asset: asset)
-        }
+        let item = prebuiltItem ?? makePlayerItem(audio: audio)
         attachItemObservers(item)
         player.replaceCurrentItem(with: item)
         let resume: Double
@@ -828,6 +860,74 @@ final class PlayerEngine {
         duration = audio.track.duration
         sink.playbackStarted(track: audio.track, position: start)
         updateNowPlaying()
+        // Batch 31: the current track is up — start preparing the
+        // immediate next one in the background.
+        maybePrefetchNext()
+    }
+
+    /// Builds the player item for resolved audio (plain URL, or a
+    /// header-carrying asset when the resolve needed headers).
+    /// Shared by apply() and the prefetcher so both paths build the
+    /// same item for the same audio.
+    private func makePlayerItem(audio: ResolvedAudio) -> AVPlayerItem {
+        if audio.headers.isEmpty {
+            return AVPlayerItem(url: audio.uri)
+        }
+        let asset = AVURLAsset(
+            url: audio.uri,
+            options: ["AVURLAssetHTTPHeaderFieldsKey": audio.headers])
+        return AVPlayerItem(asset: asset)
+    }
+
+    // MARK: Preload (batch 31)
+
+    /// Drops the prefetched next episode, if any. Called on every
+    /// path that can change what "next" means (stop, queue edits)
+    /// and by loadCurrent when the stored item no longer matches.
+    private func discardPrefetch() {
+        prefetched = nil
+    }
+
+    /// Starts a background resolve + item build for the track right
+    /// after the cursor, once the current track is playing. Only the
+    /// immediate next track, only while the switch is on, only one in
+    /// flight — and it never touches playback state. Failures are
+    /// silent: the advance then just resolves normally. The epoch /
+    /// cursor guards drop the result if the queue moved on while it
+    /// was resolving, so a stale item can never be consumed.
+    private func maybePrefetchNext() {
+        guard settings.preloadNext, wantsPlayback, prefetched == nil,
+              queue.cursor + 1 < queue.tracks.count else { return }
+        let next = queue.tracks[queue.cursor + 1]
+        let myEpoch = epoch
+        let quality = settings.global.preferredQuality
+        Task { [weak self] in
+            guard let self else { return }
+            let client: XmlyClient
+            do {
+                client = try self.resolveClient()
+            } catch {
+                return
+            }
+            let audio: ResolvedAudio
+            do {
+                audio = try await client.resolve(
+                    trackId: next.number, quality: quality)
+            } catch {
+                // Silent: the advance resolves on demand as before.
+                return
+            }
+            let item = self.makePlayerItem(audio: audio)
+            // Warm the asset so the advance does not wait on the
+            // first range fetch either; the result is not needed.
+            item.asset.loadValuesAsynchronously(forKeys: ["playable"]) {}
+            guard self.epoch == myEpoch,
+                  self.queue.cursor + 1 < self.queue.tracks.count,
+                  self.queue.tracks[self.queue.cursor + 1].id == next.id,
+                  self.prefetched == nil else { return }
+            self.prefetched = PrefetchedItem(
+                trackId: next.id, quality: quality, audio: audio, item: item)
+        }
     }
 
     private func attachItemObservers(_ item: AVPlayerItem) {
@@ -929,6 +1029,9 @@ final class PlayerEngine {
         guard room > 0 else { return }
         queue.tracks.append(contentsOf: fresh.prefix(room))
         persistSession()
+        // Batch 31: a page appended at the end can create a next
+        // track where there was none — start a prefetch for it.
+        maybePrefetchNext()
     }
 
     /// Asks queueExtender for the next catalogue page at a boundary.

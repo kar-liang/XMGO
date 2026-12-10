@@ -145,6 +145,38 @@ enum DiskImageCache {
         prune()
     }
 
+    /// Batch 31: total bytes of the image files (0 when the
+    /// directory is missing), for the account page's storage rows.
+    static func totalSize() -> Int64 {
+        guard let dir = directory,
+              let names = try? FileManager.default.contentsOfDirectory(
+                atPath: dir.path) else { return 0 }
+        var total: Int64 = 0
+        for name in names {
+            let file = dir.appendingPathComponent(name)
+            if let size = try? FileManager.default.attributesOfItem(
+                atPath: file.path)[.size] as? NSNumber {
+                total += size.int64Value
+            }
+        }
+        return total
+    }
+
+    /// Batch 31: drops every image file and empties the memory
+    /// cache. Only touches this cache's own directory — never the
+    /// Keychain and never UserDefaults settings. Callers run this
+    /// off the main thread (the directory can hold hundreds of
+    /// files under its 200 MB cap).
+    static func clearAll() {
+        memory.removeAllObjects()
+        guard let dir = directory,
+              let names = try? FileManager.default.contentsOfDirectory(
+                atPath: dir.path) else { return }
+        for name in names {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+
     /// Drops expired files, then the least-recently-used files until
     /// the directory is back under the cap. Runs on ioQueue only.
     private static func prune() {
