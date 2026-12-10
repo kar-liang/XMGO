@@ -1047,6 +1047,20 @@ struct PlayerView: View {
     /// The header stays pinned above the scrolling list so the
     /// landing frame is always in the same place, including when
     /// the user has scrolled the queue and closes it again.
+    /// Queue header title: just the album name of the current
+    /// track (2026-12-10, Yuan's request — the old "播放队列"
+    /// label said nothing about what is playing; the episode
+    /// count was dropped at his request the same day).
+    /// Track.album comes from album_title/albumTitle or the parent
+    /// album's title at decode time, so it is there for directory
+    /// queues; if it is ever empty, fall back to "播放队列".
+    private var queueTitle: String {
+        if let album = engine.currentTrack?.album, !album.isEmpty {
+            return album
+        }
+        return "播放队列"
+    }
+
     private var queueHeader: some View {
         HStack(spacing: 12) {
             Color.clear
@@ -1058,9 +1072,10 @@ struct PlayerView: View {
                         thumbFrame = frame
                     }
                 }
-            Text("播放队列（\(engine.queue.tracks.count)）")
+            Text(queueTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
             Spacer()
         }
         .padding(.top, 12)

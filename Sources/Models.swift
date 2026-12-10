@@ -903,6 +903,39 @@ struct CategoryChannelInfo: Equatable {
     var dimensions: [CategoryDimension]
 }
 
+// MARK: - Rank models (batch 29, upstream xmly_discovery.dart)
+//
+// Value types from xmly_discovery.dart; their `fromApi` factories live
+// in XmlyDiscovery.swift next to the other discovery factories.
+
+/// Upstream `RankTab`: one tab inside a ranking category.
+struct RankTab: Equatable {
+    let id: Int
+    let rankingId: Int
+    let title: String
+}
+
+/// Upstream `RankCategory`: one ranking category with its tabs,
+/// ordered by `position` (upstream `_positioned`).
+struct RankCategory: Equatable {
+    let id: Int
+    let title: String
+    var tabs: [RankTab]
+}
+
+/// Upstream `RankBlock`: one ranked block inside a ranking.
+/// `contentType` 2 = albums, 3 = anchors; any other type carries no
+/// rows. `positions` maps album/anchor id -> rank (1-based).
+struct RankBlock: Equatable {
+    let rankingId: Int
+    let title: String
+    let contentType: Int
+    var albums: [Album]
+    var anchors: [AnchorProfile]
+    var stats: [String: HomeAlbumStats]
+    var positions: [String: Int]
+}
+
 // MARK: - Browse models (batch 5, upstream xmly_browse.dart)
 
 /// Upstream `BrowseCategory`.

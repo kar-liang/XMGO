@@ -146,21 +146,64 @@ final class HomeFeedStore {
         }
         guard let channel = defaultChannel else { return }
         if !keepCurrent { isLoading = content == nil }
+        let loaded: HomeContent
         do {
-            let loaded = try await services.experience().home(
+            loaded = try await services.experience().home(
                 pageId: channel.pageId, tabId: nil)
             content = loaded
             loadedIdentity = identity
             errorText = nil
-            // Batch 25: persist the good feed so the next cold start
-            // can render it instantly (channels included — the load
-            // above may have just fetched them).
-            DiskCache.write(
-                HomeDiskSnapshot(channels: channels, content: loaded),
-                key: Self.diskKey(identity: identity))
         } catch {
             if content == nil { errorText = describe(error) }
+            isLoading = false
+            return
         }
+        // Batch 29: merge the other channels into the home feed.
+        // The default channel above is already on screen, so the
+        // first paint is as fast as before; each extra channel is
+        // fetched sequentially (rate-limit safe) and its sections
+        // are appended as they arrive. Every channel has the same
+        // section names (热播榜 / 精彩推荐), so extra sections are
+        // prefixed with their channel name ("音乐 · 热播榜") —
+        // the default channel's titles stay as-is. One channel
+        // failing is skipped silently; only the default channel's
+        // failure above sets errorText.
+        var merged = loaded
+        for extra in channels where extra.pageId != channel.pageId {
+            do {
+                let extraContent = try await services.experience().home(
+                    pageId: extra.pageId, tabId: nil)
+                for section in extraContent.sections {
+                    var prefixed = section
+                    prefixed.title = "\(extra.title) · \(section.title)"
+                    merged.sections.append(prefixed)
+                }
+                content = merged
+            } catch {
+                continue
+            }
+        }
+        // Batch 30: extra rows — category-hot rows and more
+        // ranking rows, appended after the channel sections. Both
+        // helpers swallow per-row failures, so this never errors;
+        // rows are deduplicated by title against what is already
+        // on screen (a category hot list that would repeat a
+        // channel section's title is dropped).
+        let extras = await HomeExtraSections.categoryHotSections(services: services)
+            + HomeExtraSections.rankingSections(services: services)
+        for section in extras
+            where !merged.sections.contains(where: { $0.title == section.title }) {
+            merged.sections.append(section)
+        }
+        content = merged
+
+        // Batch 25: persist the good feed so the next cold start
+        // can render it instantly (channels included — the load
+        // above may have just fetched them). The snapshot holds
+        // the merged feed, so a cold start shows every channel.
+        DiskCache.write(
+            HomeDiskSnapshot(channels: channels, content: merged),
+            key: Self.diskKey(identity: identity))
         isLoading = false
     }
 

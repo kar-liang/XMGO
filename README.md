@@ -547,6 +547,12 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 
 ## 第二十八批（0.5.8，已推送待构建）：首页「推荐」单段条拿掉（Yuan 2026-12-10 15:45，0.5.6 顶栏带的灰条 + 白色「推荐」小胶囊，只有一个选项看着多余）。只删 HomeView 的 recommendationBar，标题与右上胶囊不动。0.5.7 Yuan 已自行装上（15:45）。
 
+## 第二十九批（0.5.9，已推送待构建）：队列页标题改专辑名（Yuan 2026-12-10 16:17，圈图）。PlayerView.queueHeader 的「播放队列（N）」改成当前在播专辑名 + 集数，只显示专辑名，如「凡人修仙传之仙界篇 | 北冥有声倾情多播」，集数不要（Yuan 2026-12-10 16:17 同日追加）；专辑名取 Track.album（目录解码时由 album_title 或父专辑标题填入）；取不到时回退「播放队列」。只改 PlayerView.swift。
+
+## 第三十批（0.5.9，已推送待构建）：首页加更多行（Yuan 2026-12-10 16:19）。首页接口默认流本身只有热播榜、精彩推荐两行（已核对原版，只处理 pageTab / rankingLists / feedStream / contentPool 四种模块，无漏掉的分区），更多行从别的接口拿：
+- 频道合并（已做，本地未推）：HomeFeedStore.load() 默认频道先上屏，再顺序拉其余频道 home(pageId:)，分区逐个追加，标题加「频道名 · 分区名」前缀区分同名分区；单频道失败静默跳过；快照写合并后的完整内容。只改 HomeView.swift。
+- 分类热门、更多榜单（已做，本地未推）：榜单 rankTabs/rankElements 已移植进 XmlyDiscovery.swift（模型在 Models.swift），新建 HomeExtraSections.swift 两个 helper——分类热门（browse.categories + albums sort 3 最多播放，前 5 个分类、一行一个分类名）、更多榜单（已移植的 XmlyRanking.hot()，一行一个分类热榜，最多 5 行，丢弃回退到全站榜的重复行）；rankTabs/rankElements 未用于首页行（上游首页榜单行本身就是 hot()，前者是发现页榜单浏览器用的，留待以后）。HomeFeedStore.load() 已接线：频道分区后追加两类行、按标题去重、快照写合并后的完整内容。
+
 - 5. 缓冲加载圈去掉（Yuan 2026-12-10 15:29）：PlayPauseMorphLabel 的外圈 ProgressView 转圈删掉，三处（MiniPlayer、播放页、首页正在播放行）只剩图标；缓冲时图标保持不动、无任何转圈提示。isBuffering/ringSize/ringTint 参数与三处调用点的多余实参一并清理。
 
 Yuan 真机反馈（v0.5.6-89）：

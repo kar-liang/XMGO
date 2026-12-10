@@ -14,9 +14,13 @@ import Foundation
 /// - `XmlyBrowse`: `categories` / `albums` — the web category album list.
 /// - `XmlyRanking`: `hot` — the site-wide hot chart as a `HomeSection`.
 ///
-/// NOT ported (phase 2): discovery's `rankTabs` / `rankElements` (their
-/// `RankBlock` needs `AnchorProfile` from xmly_anchor.dart) and
-/// `hotWords`. `locateTrack` also lives in xmly_discovery.dart upstream;
+/// `rankTabs` / `rankElements` (with the `RankTab` / `RankCategory` /
+/// `RankBlock` models) were ported in batch 29; they feed the
+/// Discover ranking browser upstream, and HomeExtraSections reuses
+/// the already-ported `XmlyRanking.hot` for home ranking rows
+/// instead (see that file for why). Still NOT ported: `hotWords`
+/// (search hot words, not a home row). `locateTrack` also lives in
+/// xmly_discovery.dart upstream;
 /// per this batch's layout it is implemented in XmlyHistory.swift with
 /// the `CatalogueLocationHint` model from Models.swift.
 ///
@@ -73,6 +77,35 @@ private func discCount(_ value: JSONValue?) -> Int? {
 private func discPositive(_ value: JSONValue?) throws -> Int {
     guard let number = discInteger(value), number > 0 else { throw discInvalid }
     return number
+}
+
+/// Upstream `_score`: a num or a string that parses to a finite
+/// double; else nil.
+private func discScore(_ value: JSONValue?) -> Double? {
+    guard let value else { return nil }
+    switch value {
+    case .number(let number):
+        return number.isFinite ? number : nil
+    case .string(let text):
+        guard let number = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              number.isFinite else { return nil }
+        return number
+    default:
+        return nil
+    }
+}
+
+/// Upstream `_positioned`: rows sorted by their `position` count,
+/// falling back to the original index; ties keep the original
+/// order. Throws exactly like `_rows` on a non-list.
+private func discPositioned(_ value: JSONValue?) throws -> [[String: JSONValue]] {
+    let rows = try discRows(value)
+    return rows.enumerated().sorted { a, b in
+        let pa = discCount(a.element["position"]) ?? a.offset
+        let pb = discCount(b.element["position"]) ?? b.offset
+        if pa != pb { return pa < pb }
+        return a.offset < b.offset
+    }.map(\.element)
 }
 
 /// Upstream `_id`: an int or string holding a bare positive ID.
@@ -281,6 +314,84 @@ extension CategoryChannelInfo {
     }
 }
 
+// MARK: - Rank model factories (upstream xmly_discovery.dart)
+
+extension RankTab {
+    /// Upstream `RankTab.fromApi`.
+    static func fromApi(_ data: [String: JSONValue]) throws -> RankTab {
+        RankTab(id: try discPositive(data["id"]),
+                rankingId: try discPositive(data["rankingId"]),
+                title: discText(data["name"]))
+    }
+}
+
+extension RankCategory {
+    /// Upstream `RankCategory.fromApi`.
+    static func fromApi(_ data: [String: JSONValue]) throws -> RankCategory {
+        RankCategory(id: try discPositive(data["id"]),
+                     title: discText(data["name"]),
+                     tabs: try discPositioned(data["tabWraps"]).map(RankTab.fromApi))
+    }
+}
+
+extension RankBlock {
+    /// Upstream `RankBlock.fromApi`. Only content types 2 (albums)
+    /// and 3 (anchors) carry rows; any other type yields an empty
+    /// block, exactly like upstream.
+    static func fromApi(_ data: [String: JSONValue]) throws -> RankBlock {
+        guard let type = discCount(data["contentType"]) else { throw discInvalid }
+        var positions: [String: Int] = [:]
+        var albums: [Album] = []
+        var anchors: [AnchorProfile] = []
+        var stats: [String: HomeAlbumStats] = [:]
+        if type == 2 || type == 3 {
+            guard case .array(let ids)? = data["ids"], ids.count <= 1000
+            else { throw discInvalid }
+            for (index, idValue) in ids.enumerated() {
+                let id = try discId(idValue)
+                if positions[id] != nil { throw discInvalid }
+                positions[id] = index + 1
+            }
+            var seen = Set<String>()
+            for row in try discRows(data[type == 2 ? "albums" : "anchors"]) {
+                let id = try discId(row["id"])
+                guard positions[id] != nil, seen.insert(id).inserted
+                else { throw discInvalid }
+                if type == 2 {
+                    albums.append(try Album(fromApi: [
+                        "id": .string(id),
+                        "title": .string(discText(row["albumTitle"])),
+                        "cover_url": discCoverPath(row["cover"]).map(JSONValue.string) ?? .null,
+                        "nickname": .string(discText(row["anchorName"])),
+                        "tracks": .number(Double(discCount(row["trackCount"]) ?? 0)),
+                        "intro": .string(discText(row["description"])),
+                    ]))
+                    stats[id] = HomeAlbumStats(
+                        score: discScore(row["albumScore"]),
+                        playCount: discCount(row["playCount"]))
+                } else {
+                    anchors.append(AnchorProfile(
+                        uid: id,
+                        nickname: discText(row["anchorName"]),
+                        avatar: discAvatar(row["cover"]),
+                        intro: discText(row["personalDescription"]),
+                        fans: discCount(row["fansCount"]),
+                        albums: discCount(row["albumCount"]),
+                        tracks: discCount(row["trackCount"])))
+                }
+            }
+        }
+        return RankBlock(
+            rankingId: try discPositive(data["rankId"]),
+            title: discText(data["title"]),
+            contentType: type,
+            albums: albums,
+            anchors: anchors,
+            stats: stats,
+            positions: positions)
+    }
+}
+
 /// Upstream `_categoryAlbum`.
 private func discCategoryAlbum(_ row: [String: JSONValue]) throws -> Album {
     try Album(fromApi: [
@@ -378,6 +489,27 @@ final class XmlyDiscovery {
         return try discPage(discObject(response["data"]), listKey: "albums",
                             pageKey: "pageNum", totalKey: "total",
                             expectedPage: page, parse: discCategoryAlbum)
+    }
+
+    /// Upstream `rankTabs`: the ranking directory (categories with
+    /// their tabs), PC origin, anonymous.
+    func rankTabs() async throws -> [RankCategory] {
+        let response = try await client.request(
+            method: "GET", origin: XmlyClient.pcOrigin,
+            path: "/simple-revision-for-pc/rank/v4/rankTabs",
+            query: [("sceneId", "1")], account: false, signed: false)
+        return try discPositioned(xmlyMap(response["data"])["tabLists"])
+            .map(RankCategory.fromApi)
+    }
+
+    /// Upstream `rankElements`: the blocks of one ranking.
+    func rankElements(rankingId: Int) async throws -> [RankBlock] {
+        try discPositiveInput(rankingId)
+        let response = try await client.request(
+            method: "GET", origin: XmlyClient.pcOrigin,
+            path: "/simple-revision-for-pc/rank/v4/element",
+            query: [("rankingId", String(rankingId))], account: false, signed: false)
+        return try discRows(xmlyMap(response["data"])["rankList"]).map(RankBlock.fromApi)
     }
 }
 
