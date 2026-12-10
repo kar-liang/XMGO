@@ -59,6 +59,14 @@ final class AppServices {
     private func refreshIfNeeded() {
         let current = accountStore.credentials?.identity ?? "anonymous"
         if identity == current, client != nil { return }
+        // Batch 25: on an account switch, drop the previous
+        // account's on-disk personal snapshots so they can never be
+        // read back under the new account (the per-identity keys
+        // already isolate them; this just stops orphans piling up).
+        // Logout deletes them separately in AccountStore.logout().
+        if let old = identity, old != "anonymous", old != current {
+            DiskCache.deletePersonalSnapshots(identity: old)
+        }
         identity = current
         client = try? accountStore.makeClient()
         _experience = nil

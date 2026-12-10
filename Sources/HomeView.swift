@@ -59,13 +59,51 @@ final class HomeFeedStore {
     @ObservationIgnored private var loadedIdentity: String?
     @ObservationIgnored private var loading = false
 
+    /// Batch 25: disk snapshot of the last good feed (channels +
+    /// content) so a cold start can render instantly. 6h TTL — the
+    /// feed is personalised but slow-moving, and every restore is
+    /// followed by a silent refresh anyway.
+    private struct HomeDiskSnapshot: Codable {
+        var channels: [HomeChannel]
+        var content: HomeContent
+    }
+
+    private static let diskTTL: TimeInterval = 6 * 60 * 60
+    private static func diskKey(identity: String) -> String { "home-\(identity)" }
+
     /// First-load entry: fetches when there is no content yet (or
     /// the account changed since the content was fetched); with
     /// content on screen for the same account it returns at once.
+    /// Batch 25: on a cold start the previous process's feed is
+    /// restored from disk first (6h TTL) and shown at once, while a
+    /// silent refresh re-fetches in the background — killing the app
+    /// no longer blanks the home page.
     func loadIfNeeded(services: AppServices) async {
         let identity = services.accountStore.credentials?.identity ?? "anonymous"
         if content != nil, loadedIdentity == identity { return }
+        if content == nil, restoreFromDisk(identity: identity) {
+            Task { await load(services: services, identity: identity, keepCurrent: true) }
+            return
+        }
         await load(services: services, identity: identity, keepCurrent: false)
+    }
+
+    /// Restores the last disk snapshot for this account (channels +
+    /// feed). Returns false when there is no usable snapshot — the
+    /// caller then falls through to the normal network load.
+    private func restoreFromDisk(identity: String) -> Bool {
+        guard let snapshot: HomeDiskSnapshot = DiskCache.read(
+            HomeDiskSnapshot.self, key: Self.diskKey(identity: identity),
+            maxAge: Self.diskTTL),
+              !snapshot.channels.isEmpty, !snapshot.content.sections.isEmpty else {
+            return false
+        }
+        channels = snapshot.channels
+        defaultChannel = snapshot.channels.first
+        content = snapshot.content
+        loadedIdentity = identity
+        errorText = nil
+        return true
     }
 
     /// Pull-to-refresh: always re-fetches, keeping the current feed
@@ -99,6 +137,12 @@ final class HomeFeedStore {
             content = loaded
             loadedIdentity = identity
             errorText = nil
+            // Batch 25: persist the good feed so the next cold start
+            // can render it instantly (channels included — the load
+            // above may have just fetched them).
+            DiskCache.write(
+                HomeDiskSnapshot(channels: channels, content: loaded),
+                key: Self.diskKey(identity: identity))
         } catch {
             if content == nil { errorText = describe(error) }
         }

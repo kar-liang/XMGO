@@ -17,6 +17,14 @@ struct RootTabView: View {
     @State private var playerEngine: PlayerEngine
     @State private var selectedTab = 0
     @State private var showPlayer = false
+    /// Batch 24: the 我的 tab icon is a pre-rendered circular
+    /// UIImage, or nil for the generic person icon. Never a raw
+    /// photo and never a custom view: in 0.5.2 the tab bar measured
+    /// the tab from the icon view's intrinsic size, the multi-
+    /// hundred-pixel photo stretched the tab to ~302pt wide, and
+    /// the selected pill filled the whole frame. A fixed 28pt
+    /// (84×84px @3x) image keeps the tab its normal width.
+    @State private var tabAvatarImage: UIImage?
     /// Batch 22 (item 5): zoom-transition identity shared by the
     /// mini player's artwork (source) and the full player (see
     /// fullScreenCover below) — the same pair MeloX wires in
@@ -49,10 +57,15 @@ struct RootTabView: View {
             Tab(value: 2) {
                 LibraryView()
             } label: {
-                Label {
-                    Text("我的")
-                } icon: {
-                    AccountTabIconView()
+                if let tabAvatarImage {
+                    Label {
+                        Text("我的")
+                    } icon: {
+                        Image(uiImage: tabAvatarImage)
+                            .renderingMode(.original)
+                    }
+                } else {
+                    Label("我的", systemImage: "person.crop.circle.fill")
                 }
             }
             Tab(value: 3, role: .search) {
@@ -65,6 +78,23 @@ struct RootTabView: View {
         .environment(settingsStore)
         .environment(services)
         .environmentObject(accountStore)
+        // Batch 24: load the avatar, render it once to a fixed-size
+        // circular image, and hand only that image to the tab (see
+        // renderTabAvatar below). Login / logout / avatar-URL change
+        // restarts the load via the id; any failure or no URL leaves
+        // tabAvatarImage nil, so the tab falls back to the generic
+        // person icon — never a blank tab, never a raw photo.
+        .task(id: accountStore.profile?.avatarCandidates) {
+            tabAvatarImage = nil
+            guard let urls = accountStore.profile?.avatarCandidates,
+                  !urls.isEmpty else { return }
+            for url in urls {
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      let loaded = UIImage(data: data) else { continue }
+                tabAvatarImage = renderTabAvatar(from: loaded)
+                return
+            }
+        }
         .tabViewBottomAccessory {
             if playerEngine.hasCurrentTrack {
                 MiniPlayerView(
@@ -116,54 +146,35 @@ struct RootTabView: View {
     }
 }
 
-/// Batch 23 (item 3): the 我的 tab icon is the account avatar —
-/// a full-colour circular photo, like WeChat's 设置 tab. The label
-/// text stays "我的"; the system still draws the selected pill
-/// behind the icon and tints the text blue, but the avatar itself
-/// must never be tinted, in either state.
-///
-/// How full colour survives the tab bar: tab bar icons are template
-/// images by default, so a plain photo would be flattened to the
-/// accent tint. The avatar Image carries `.renderingMode(.original)`
-/// (the documented opt-out: template rendering is what the tab bar
-/// applies, `.original` draws the photo with its own colours), and
-/// the system TabView / tabViewBottomAccessory (MiniPlayer) are
-/// untouched — no custom bottom bar was needed.
-///
-/// States: logged out (or no avatar URL) → the generic person icon,
-/// which stays template-rendered like the other tabs; loading →
-/// same person icon, never a blank tab; load failure → same
-/// fallback; login/logout or avatar-URL change restarts the load
-/// via `.task(id:)` and the tab icon follows. The photo is clipped
-/// to a 28pt circle (WeChat's scale), never square or elliptical.
-private struct AccountTabIconView: View {
-    @EnvironmentObject private var accountStore: AccountStore
-    @State private var image: UIImage?
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .renderingMode(.original)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 28, height: 28)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "person.crop.circle.fill")
-            }
-        }
-        .task(id: accountStore.profile?.avatarCandidates) {
-            image = nil
-            guard let urls = accountStore.profile?.avatarCandidates,
-                  !urls.isEmpty else { return }
-            for url in urls {
-                guard let (data, _) = try? await URLSession.shared.data(from: url),
-                      let loaded = UIImage(data: data) else { continue }
-                image = loaded
-                return
-            }
-        }
+/// Batch 24: render the account avatar into a fixed-size circular
+/// UIImage for the 我的 tab icon. The tab bar sizes each tab from
+/// the icon image's pixel size, so handing it a raw multi-hundred-
+/// pixel photo stretched the tab to ~302pt wide in 0.5.2 (and the
+/// selected pill filled the whole frame, hiding the photo). The
+/// output is exactly 28pt at the device scale (84×84px @3x on
+/// iPhone 16 Pro Max), aspect-fill cropped into a circle, so the
+/// tab stays its normal width. No white ring: WeChat's tab avatar
+/// is a bare circle, and a ring would read as a border inside the
+/// selected pill.
+private func renderTabAvatar(from source: UIImage) -> UIImage {
+    let side: CGFloat = 28
+    let size = CGSize(width: side, height: side)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = UIScreen.main.scale
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: size, format: format)
+    return renderer.image { _ in
+        let rect = CGRect(origin: .zero, size: size)
+        UIBezierPath(ovalIn: rect).addClip()
+        // Aspect-fill: cover the square, centre-cropped, so a
+        // non-square source is never squashed into an ellipse.
+        let src = source.size
+        let s = max(size.width / src.width, size.height / src.height)
+        let w = src.width * s, h = src.height * s
+        source.draw(in: CGRect(
+            x: (size.width - w) / 2,
+            y: (size.height - h) / 2,
+            width: w, height: h))
     }
 }
 

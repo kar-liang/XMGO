@@ -796,20 +796,20 @@ final class ResolvedAudio {
 // classes are dumb holders; parsing happens in the service).
 
 /// Upstream `HomeChannel` (a lite-app home sub-page).
-struct HomeChannel: Equatable {
+struct HomeChannel: Codable, Equatable {
     let pageId: Int
     let categoryId: Int?
     let title: String
 }
 
 /// Upstream `HomeTab`.
-struct HomeTab: Equatable {
+struct HomeTab: Codable, Equatable {
     let tabId: Int
     let title: String
 }
 
 /// Upstream `HomeAlbumStats`.
-struct HomeAlbumStats: Equatable {
+struct HomeAlbumStats: Codable, Equatable {
     var score: Double? = nil
     var playCount: Int? = nil
     var subscribeCount: Int? = nil
@@ -817,7 +817,7 @@ struct HomeAlbumStats: Equatable {
 }
 
 /// Upstream `HomeSection`.
-struct HomeSection: Equatable {
+struct HomeSection: Codable, Equatable {
     var title: String
     var albums: [Album]
     var isRanking: Bool = false
@@ -826,13 +826,13 @@ struct HomeSection: Equatable {
 }
 
 /// Upstream `HomeContent`.
-struct HomeContent: Equatable {
+struct HomeContent: Codable, Equatable {
     var sections: [HomeSection]
     var tabs: [HomeTab] = []
 }
 
 /// Upstream `SubscriptionItem`.
-struct SubscriptionItem: Equatable {
+struct SubscriptionItem: Codable, Equatable {
     let album: Album
     let latestTitle: String
     let unreadCount: Int
@@ -924,7 +924,7 @@ struct BrowseAlbumPage: Equatable {
 /// One normalized history entry: the Swift shape of the map upstream
 /// `XmlyHistory.normalize` returns (`track_id` is "xmly:"-prefixed,
 /// `position`/`duration` are seconds, `updated_at` is epoch seconds).
-struct HistoryRecord: Equatable {
+struct HistoryRecord: Codable, Equatable {
     let trackId: String
     let albumId: String
     var position: Double
@@ -1072,7 +1072,7 @@ struct AlbumReviewRepliesPage {
 // Same split as comments: data shapes here, parsing/validation in
 // XmlyAnchor.swift (upstream keeps both in the API file too).
 
-struct AnchorProfile: Identifiable, Equatable {
+struct AnchorProfile: Identifiable, Codable, Equatable {
     let uid: String
     var nickname: String
     var avatar: URL? = nil

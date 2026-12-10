@@ -93,14 +93,119 @@ final class LibraryStore {
         }
     }
 
+    /// Batch 25: per-segment page-1 disk snapshots so a cold start
+    /// renders the last good list instantly. TTLs reflect how fast
+    /// each list moves (history positions change with every listen;
+    /// following barely moves); every restore is followed by a
+    /// silent page-1 refresh anyway.
+    private struct SubDisk: Codable {
+        var items: [SubscriptionItem]
+        var page: Int
+        var hasMore: Bool
+    }
+
+    private struct HistoryDisk: Codable {
+        var items: [HistoryRecord]
+        var page: Int
+        var total: Int
+    }
+
+    private struct FollowingDisk: Codable {
+        var items: [AnchorProfile]
+        var page: Int
+        var hasMore: Bool
+    }
+
+    private static let subDiskTTL: TimeInterval = 6 * 60 * 60
+    private static let historyDiskTTL: TimeInterval = 60 * 60
+    private static let followingDiskTTL: TimeInterval = 12 * 60 * 60
+
+    private static func diskKey(segment: Int, identity: String) -> String {
+        let name: String
+        switch segment {
+        case 0: name = "sub"
+        case 1: name = "history"
+        default: name = "following"
+        }
+        return "library-\(name)-\(identity)"
+    }
+
     /// First-load entry for a segment: fetches page 1 when the
     /// segment has not loaded for the current account; a no-op
     /// once it has (so re-entering 我的 never reloads).
+    /// Batch 25: on a cold start the segment's last disk snapshot
+    /// is restored and shown at once, with a silent page-1 refresh
+    /// behind it.
     func loadIfNeeded(segment: Int, services: AppServices) async {
         let identity = services.accountStore.credentials?.identity ?? "anonymous"
         if isLoaded(segment: segment, identity: identity) { return }
+        if restoreFromDisk(segment: segment, identity: identity, services: services) {
+            Task {
+                await loadFirstPage(segment: segment, services: services, identity: identity)
+            }
+            return
+        }
         await loadFirstPage(segment: segment, services: services,
                             identity: identity)
+    }
+
+    /// Restores one segment's last disk snapshot for this account.
+    /// Personal data is only ever restored while logged in — an
+    /// anonymous identity never reads another account's files.
+    /// Returns false when there is no usable snapshot.
+    private func restoreFromDisk(segment: Int, identity: String,
+                                 services: AppServices) -> Bool {
+        guard services.accountStore.isLoggedIn else { return false }
+        switch segment {
+        case 0:
+            guard let snapshot: SubDisk = DiskCache.read(
+                SubDisk.self, key: Self.diskKey(segment: segment, identity: identity),
+                maxAge: Self.subDiskTTL), !snapshot.items.isEmpty else { return false }
+            subItems = snapshot.items
+            subPage = snapshot.page
+            subHasMore = snapshot.hasMore
+            subIdentity = identity
+        case 1:
+            guard let snapshot: HistoryDisk = DiskCache.read(
+                HistoryDisk.self, key: Self.diskKey(segment: segment, identity: identity),
+                maxAge: Self.historyDiskTTL), !snapshot.items.isEmpty else { return false }
+            histItems = snapshot.items
+            histPage = snapshot.page
+            histTotal = snapshot.total
+            histIdentity = identity
+        default:
+            guard let snapshot: FollowingDisk = DiskCache.read(
+                FollowingDisk.self, key: Self.diskKey(segment: segment, identity: identity),
+                maxAge: Self.followingDiskTTL), !snapshot.items.isEmpty else { return false }
+            followingProfiles = snapshot.items
+            followingPage = snapshot.page
+            followingHasMore = snapshot.hasMore
+            followingIdentity = identity
+        }
+        errorText = nil
+        return true
+    }
+
+    /// Persists the segment's freshly loaded page 1. Only ever
+    /// called for a logged-in identity (the views gate loading on
+    /// login, and segment 2 throws when logged out).
+    private func writeDisk(segment: Int, identity: String) {
+        guard identity != "anonymous" else { return }
+        switch segment {
+        case 0:
+            DiskCache.write(
+                SubDisk(items: subItems, page: subPage, hasMore: subHasMore),
+                key: Self.diskKey(segment: segment, identity: identity))
+        case 1:
+            DiskCache.write(
+                HistoryDisk(items: histItems, page: histPage, total: histTotal),
+                key: Self.diskKey(segment: segment, identity: identity))
+        default:
+            DiskCache.write(
+                FollowingDisk(items: followingProfiles, page: followingPage,
+                              hasMore: followingHasMore),
+                key: Self.diskKey(segment: segment, identity: identity))
+        }
     }
 
     /// Pull-to-refresh / error retry: always re-fetches page 1,
@@ -164,6 +269,10 @@ final class LibraryStore {
                 followingHasMore = result.hasMore
                 followingIdentity = identity
             }
+            // Batch 25: persist the good page 1 so the next cold
+            // start renders it instantly. Paged-in rows are not
+            // written — the snapshot is page 1 by design.
+            writeDisk(segment: segment, identity: identity)
         } catch {
             if isEmpty(segment: segment) { errorText = describe(error) }
         }
@@ -330,6 +439,7 @@ struct LibraryView: View {
             AvatarImageView(urls: candidates)
                 .frame(width: 44, height: 44)
                 .clipShape(Circle())
+                .overlay(Circle().stroke(Color.black.opacity(0.12), lineWidth: 1))
                 .contentShape(Circle())
         } else {
             Label(

@@ -299,6 +299,11 @@ final class AccountStore: ObservableObject, CredentialsProvider {
     // MARK: logout (upstream remove, single account)
 
     func logout() async {
+        // Batch 25: drop this account's on-disk personal snapshots
+        // (home feed + library segments) so nothing of it can be
+        // read back by the logged-out state afterwards. Album
+        // snapshots are public catalogue data and are kept.
+        let identity = credentials?.identity
         login.clear()
         try? secrets.delete(Self.secretKey)
         defaults.removeObject(forKey: Self.metaKey)
@@ -306,6 +311,9 @@ final class AccountStore: ObservableObject, CredentialsProvider {
         profile = nil
         credentialMissing = false
         expired = false
+        if let identity {
+            DiskCache.deletePersonalSnapshots(identity: identity)
+        }
     }
 
     // MARK: account record

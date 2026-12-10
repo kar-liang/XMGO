@@ -54,7 +54,7 @@ final class AlbumQueuePager {
 // silentRefresh / loadAccountState), so the cache can never mask a
 // fresher cloud progress point.
 
-struct AlbumSnapshot {
+struct AlbumSnapshot: Codable {
     let albumId: String
     /// Account identity the snapshot's account-bound fields
     /// (subscribed) belong to; catalogue data itself is public and
@@ -79,6 +79,31 @@ final class AlbumCacheStore {
     @ObservationIgnored private var recency: [String] = []
     private let capacity = 5
 
+    /// Batch 25: album snapshots are public catalogue data, so they
+    /// are keyed by album id only (no identity in the key — the
+    /// account-bound `subscribed` field is gated by snapshot
+    /// identity at apply time, as before). 7-day TTL: every entry
+    /// revalidates its first page on entry anyway, so a stale
+    /// snapshot self-corrects instead of masking new episodes.
+    private static let diskTTL: TimeInterval = 7 * 24 * 60 * 60
+    private static let indexKey = "album-index"
+    private static func diskKey(albumId: String) -> String { "album-\(albumId)" }
+
+    /// Cold start: restores the last process's snapshots (at most
+    /// the LRU capacity) into memory, so AlbumView's existing
+    /// snapshot flow hits them exactly like in-process ones.
+    init() {
+        guard let ids: [String] = DiskCache.read(
+            [String].self, key: Self.indexKey, maxAge: Self.diskTTL) else { return }
+        for albumId in ids {
+            guard let snapshot: AlbumSnapshot = DiskCache.read(
+                AlbumSnapshot.self, key: Self.diskKey(albumId: albumId),
+                maxAge: Self.diskTTL) else { continue }
+            snapshots[albumId] = snapshot
+            recency.append(albumId)
+        }
+    }
+
     func snapshot(for albumId: String) -> AlbumSnapshot? {
         guard let snapshot = snapshots[albumId] else { return nil }
         touch(albumId)
@@ -88,10 +113,15 @@ final class AlbumCacheStore {
     func store(_ snapshot: AlbumSnapshot) {
         snapshots[snapshot.albumId] = snapshot
         touch(snapshot.albumId)
+        // Batch 25: write through to disk, and delete the disk files
+        // of evicted albums so the cache cannot grow past capacity.
+        DiskCache.write(snapshot, key: Self.diskKey(albumId: snapshot.albumId))
         while recency.count > capacity {
             let victim = recency.removeFirst()
             snapshots.removeValue(forKey: victim)
+            DiskCache.delete(key: Self.diskKey(albumId: victim))
         }
+        writeIndex()
     }
 
     /// Anchor-only write-through from row appearances: cheaper than
@@ -102,11 +132,22 @@ final class AlbumCacheStore {
               snapshot.lastSeenTrackId != trackId else { return }
         snapshot.lastSeenTrackId = trackId
         snapshots[albumId] = snapshot
+        // Batch 25: keep the disk copy's anchor in step, so a cold
+        // start restores the scroll position too.
+        DiskCache.write(snapshot, key: Self.diskKey(albumId: albumId))
     }
 
     private func touch(_ albumId: String) {
         recency.removeAll { $0 == albumId }
         recency.append(albumId)
+    }
+
+    /// The LRU order itself lives on disk (no TTL of its own — the
+    /// snapshots it points at carry theirs). The index is written
+    /// on every store; a missing/corrupt index simply means no
+    /// restore, never a crash.
+    private func writeIndex() {
+        DiskCache.write(recency, key: Self.indexKey)
     }
 }
 
@@ -607,7 +648,7 @@ struct AlbumView: View {
             } label: {
                 Label("评论", systemImage: "text.bubble")
             }
-            .tint(.blue)
+            .tint(.accentColor)
         }
     }
 

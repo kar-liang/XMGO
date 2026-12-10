@@ -30,11 +30,14 @@ import SwiftUI
 ///   offers); the sleep timer no longer shows a countdown capsule
 ///   in the badge slot.
 /// - The queue is no longer a sheet: it morphs in place — the cover
-///   flies (matchedGeometryEffect) into a compact header thumbnail
-///   and the queue list fades in below it, transport staying put.
-///   (Batch 11 did this, batch 21 replaced it with a page-switch
+///   flies into a compact header thumbnail and the queue list fades
+///   in below it, transport staying put. (Batch 11 did this with
+///   matchedGeometryEffect, batch 21 replaced it with a page-switch
 ///   approximation, batch 23 restored the morph per frame-tracked
-///   MeloX data: ~0.3s, no fade on the cover.)
+///   MeloX data — but 0.5.2 frame-tracking showed the cover fading
+///   out with a 0.13–0.17s gap of no cover, so batch 24 rebuilt it
+///   on MeloX's overlay structure: one cover rendered once, flown
+///   between measured frames, never faded. See queueMorphAnimation.)
 ///
 /// Batch 15 (0.4.2): the spacing system is rebuilt around a single
 /// inter-block gap (see Layout below) with the leftover space split
@@ -48,8 +51,11 @@ import SwiftUI
 /// the queue becomes a page switch (cover fades/scales out, list
 /// in, title row shared) instead of the batch-11 matched-geometry
 /// morph; AirPlay moves to the volume row; comments are a sheet.
-/// (Batch 23 supersedes the queue part: the page switch was an
-/// approximation — the morph is restored, see queueMorphAnimation.)
+/// (Batch 25 moved AirPlay back to the middle of the bottom row,
+/// its original position; the volume row is just the slider now.)
+/// (Batch 23 superseded the queue part with a matched-geometry
+/// morph; batch 24 supersedes the mechanism again with MeloX's
+/// overlay single-image structure — see queueMorphAnimation.)
 
 func formatPlaybackTime(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
@@ -430,16 +436,34 @@ struct PlayerView: View {
     /// Queue shown by switching the cover zone in place (batch 11:
     /// sheet-less; batch 23: matched-geometry morph into the
     /// queue header thumbnail, replacing the batch-21 page
-    /// switch). The morph namespace lives here so both the big
-    /// cover and the header thumbnail share it.
+    /// switch). Batch 23's matchedGeometryEffect pair did NOT
+    /// produce a continuous morph on device (0.5.2 frame-tracked:
+    /// the cover faded out, the screen had no cover for
+    /// 0.13–0.17s, then the thumbnail faded in) — the source was
+    /// destroyed by the branch swap and the destination was
+    /// delayed and faded by its insertion transition. Batch 24
+    /// rebuilds it on MeloX's overlay structure: the two layout
+    /// slots are invisible placeholders that only MEASURE their
+    /// frames (bigFullFrame / thumbFrame, stable across play
+    /// state), and ONE cover is rendered in the zone and flown
+    /// between the measured frames — never removed, never faded,
+    /// only its frame interpolates.
     @State private var showQueue = false
-    @Namespace private var coverMorphNamespace
+    @State private var bigFullFrame = CGRect.zero
+    @State private var thumbFrame = CGRect.zero
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var extractor = CoverColorExtractor()
-    /// Cover scale for the MeloX play/pause breathing + start-play
-    /// pop (batch 21): 0.74 paused, 1.0 playing, 1.055 mid-pop.
+    /// Cover scale for the MeloX play/pause breathing (batch 21):
+    /// 0.74 paused, 1.0 playing. It insets the flying cover's
+    /// frame (batch 24); the start-play pop moved to bounceScale
+    /// (a scaleEffect, like MeloX's bounceScale) so the morph
+    /// frame and the pop never fight over one value.
     @State private var coverScale: CGFloat = 0.74
+    /// Start-play pop (MeloX bounceScale): 1.055 mid-pop, driven
+    /// by a .task(id: shouldBounce) so its transactions stay
+    /// separate from the frame animations.
+    @State private var bounceScale: CGFloat = 1
 
     private enum Panel: String, Identifiable {
         case speed, sleep, skip
@@ -549,7 +573,7 @@ struct PlayerView: View {
         static let bottomRowHeight: CGFloat = 50
     }
 
-    /// Queue morph (batch 23): MeloX does NOT cross-fade the
+    /// Queue morph (batch 23/24): MeloX does NOT cross-fade the
     /// cover out. Frame-tracked (30fps, playing 392pt / paused
     /// 293pt): the cover is ONE element flying diagonally from the
     /// centre into the queue header's thumbnail (~72pt) in ~0.3s,
@@ -559,12 +583,26 @@ struct PlayerView: View {
     /// (MotionSpec.appleMusic26 page): selection .smooth(0.30),
     /// queue opacity cubicBezier(0.42, 0, 0.58, 1) 0.30 with a
     /// 0.10s entrance delay, spatial spring interpolatingSpring
-    /// (mass 1, stiffness 350, damping 40). The morph itself is a
-    /// matchedGeometryEffect between the big cover (source) and
-    /// the queue header thumbnail (destination) — the frame
-    /// interpolation is what carries the diagonal flight, so the
-    /// cover branch gets NO opacity transition. Only the numbers
-    /// are borrowed; the implementation is ours.
+    /// (mass 1, stiffness 350, damping 40).
+    ///
+    /// Batch 23 implemented this as a matchedGeometryEffect pair
+    /// (big cover source / header thumbnail destination). It did
+    /// NOT hold on device: the source was destroyed by the
+    /// if/else branch swap and the destination was delayed and
+    /// faded by its insertion transition, so the cover faded out,
+    /// the screen had no cover for 0.13–0.17s, then the thumbnail
+    /// faded in — and the list came in ~0.17s late instead of
+    /// 0.10s. Batch 24 follows MeloX's actual structure instead:
+    /// the artwork page and the song header both render their
+    /// artwork slot as an empty placeholder (showsArtwork false)
+    /// that only measures its frame, the queue page is resident
+    /// (opacity-driven, no insertion transition), and ONE artwork
+    /// (NowPlayingPortraitArtwork) is rendered in an overlay and
+    /// flown between the measured frames — the frame change is
+    /// animated by the selection .smooth(0.30), the cover never
+    /// carries opacity. Only the numbers are borrowed; the
+    /// implementation is ours.
+    private static let coverZoneSpace = "xmgoCoverZone"
     private static let queueMorphAnimation =
         Animation.smooth(duration: 0.30)
     private static let queueListEntrance =
@@ -572,6 +610,20 @@ struct PlayerView: View {
             .delay(0.10)
     private static let queueListExit =
         Animation.timingCurve(0.42, 0, 0.58, 1, duration: 0.30)
+
+    /// MeloX-style measurement guard: only record a frame that is
+    /// real and moved by more than 0.5pt, so the measurement
+    /// feedback never loops.
+    private static func frameChanged(_ old: CGRect, _ new: CGRect) -> Bool {
+        guard new.width.isFinite, new.height.isFinite,
+              new.minX.isFinite, new.minY.isFinite,
+              new.width > 0, new.height > 0 else { return false }
+        let tolerance: CGFloat = 0.5
+        return abs(old.minX - new.minX) > tolerance
+            || abs(old.minY - new.minY) > tolerance
+            || abs(old.width - new.width) > tolerance
+            || abs(old.height - new.height) > tolerance
+    }
 
     private func playerPage(track: Track) -> some View {
         GeometryReader { geometry in
@@ -591,7 +643,8 @@ struct PlayerView: View {
                                  height: height, zoneHeight: zoneHeight)
             VStack(spacing: 0) {
                 dragHandle
-                coverZone(track: track, height: zoneHeight, side: side)
+                coverZone(track: track, height: zoneHeight, side: side,
+                          width: contentWidth)
                 controlBlock
             }
             .padding(.horizontal, Layout.horizontalPadding)
@@ -628,34 +681,59 @@ struct PlayerView: View {
     /// The zone between the grabber and the control block. Normal
     /// state: the cover, centred by two flexible spacers, with the
     /// title row pinned to the zone's bottom. Queue state: the
-    /// cover morphs (matchedGeometryEffect, batch 23) into the
-    /// thumbnail in the pinned queue header and the list fades in
-    /// trailing it; the title row stays — it is the shared element
-    /// that connects the two states (batch 21 item 7).
-    private func coverZone(track: Track, height: CGFloat,
-                           side: CGFloat) -> some View {
+    /// cover flies into the thumbnail in the pinned queue header
+    /// and the list fades in trailing it; the title row stays —
+    /// it is the shared element that connects the two states
+    /// (batch 21 item 7).
+    ///
+    /// Batch 24 (0.5.3): MeloX's overlay structure. The artwork
+    /// slot and the queue layer are BOTH resident — the artwork
+    /// slot is an invisible placeholder that only measures the
+    /// stable full-size big frame, the queue layer fades on
+    /// opacity (no insertion transition — the old transition is
+    /// what delayed and faded the destination thumbnail), and ONE
+    /// cover (flyingCover) is rendered on top and flown between
+    /// the measured frames. Nothing is ever removed, so there is
+    /// no removal fade and no gap with no cover.
+    private func coverZone(track: Track, height: CGFloat, side: CGFloat,
+                           width: CGFloat) -> some View {
         VStack(spacing: 0) {
             ZStack {
-                if showQueue {
-                    queueList
-                        .transition(.asymmetric(
-                            insertion: .opacity.animation(
-                                Self.queueListEntrance),
-                            removal: .opacity.animation(
-                                Self.queueListExit)))
-                } else {
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 8)
-                        bigCover(track: track, side: side)
-                        Spacer(minLength: 22)
-                    }
-                    // No opacity here on purpose (batch 23): the
-                    // cover never fades — it flies to the header
-                    // thumbnail as one geometric element.
+                // Artwork slot: resident, invisible — it only
+                // measures the stable full-size frame (side × side,
+                // unscaled so it never moves with play state).
+                VStack(spacing: 0) {
+                    Spacer(minLength: 8)
+                    Color.clear
+                        .frame(width: side, height: side)
+                        .onGeometryChange(for: CGRect.self, of: { proxy in
+                            proxy.frame(in: .named(Self.coverZoneSpace))
+                        }) { frame in
+                            if Self.frameChanged(bigFullFrame, frame) {
+                                bigFullFrame = frame
+                            }
+                        }
+                    Spacer(minLength: 22)
                 }
+                // Queue layer: resident, opacity-driven. The
+                // directional curves live on the list itself
+                // (entrance: cubicBezier 0.30 + 0.10s delay; exit:
+                // same curve, no delay) — a plain showQueue toggle
+                // drives both, so the cover morph's .smooth(0.30)
+                // never has to share a transaction with them.
+                queueList
+                    .opacity(showQueue ? 1 : 0)
+                    .animation(showQueue ? Self.queueListEntrance
+                                         : Self.queueListExit,
+                               value: showQueue)
+                    .allowsHitTesting(showQueue)
+                    .accessibilityHidden(!showQueue)
+                // The one flying cover (see flyingCover).
+                flyingCover(track: track, zoneWidth: width,
+                            zoneHeight: height, side: side)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(Self.queueMorphAnimation, value: showQueue)
+            .coordinateSpace(name: Self.coverZoneSpace)
             titleRow(track: track)
         }
         .frame(height: height)
@@ -702,15 +780,13 @@ struct PlayerView: View {
         }
     }
 
-    /// The big cover artwork. Batch 23: the play/pause breathing
-    /// lives in the FRAME now (side × coverScale), not a
-    /// scaleEffect — so the matchedGeometryEffect below
-    /// interpolates the real rendered size: 392pt playing /
-    /// 293pt paused at rest, flying to the 72pt header thumbnail
-    /// when the queue opens, exactly the frame-tracked MeloX
-    /// path. The shadow fades out with the queue state so the
-    /// flying cover does not drag a 26pt halo into the thumbnail.
-    /// Corner radius 12 (MeloX).
+    /// The cover artwork image itself (AsyncImage + 12pt rounded
+    /// clip, MeloX corner radius). Batch 24: it is rendered ONCE
+    /// by flyingCover — the `side` it gets is the current flight
+    /// frame's width (392pt playing / 293pt paused at rest, 72pt
+    /// on the queue header), so the image always fills the frame
+    /// it sits in. The breathing/pop live outside this view
+    /// (frame inset / scaleEffect on the flying cover).
     private func coverArtwork(track: Track, side: CGFloat) -> some View {
         AsyncImage(url: track.coverUrl) { phase in
             switch phase {
@@ -729,48 +805,88 @@ struct PlayerView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func bigCover(track: Track, side: CGFloat) -> some View {
-        coverArtwork(track: track, side: side * coverScale)
+    /// The one flying cover (batch 24, MeloX overlay structure).
+    /// It is never removed and never fades: opening/closing the
+    /// queue only changes which measured frame it sits in, and the
+    /// frame interpolates with the 0.30 smooth. The frame already
+    /// includes the play/pause breathing inset (coverScale); the
+    /// start-play pop is a scaleEffect, so the two never fight.
+    /// The shadow follows play state and is 0 while the queue is
+    /// open (MeloX: no shadow off the artwork page). Hit testing
+    /// is off (MeloX) so the queue rows under it stay tappable
+    /// during the flight.
+    private func flyingCover(track: Track, zoneWidth: CGFloat,
+                             zoneHeight: CGFloat, side: CGFloat) -> some View {
+        let frame = currentCoverFrame(zoneWidth: zoneWidth,
+                                      zoneHeight: zoneHeight, side: side)
+        return coverArtwork(track: track, side: frame.width)
+            .scaleEffect(showQueue ? 1 : bounceScale)
             // MeloX (batch 21): the shadow follows play state —
             // deep while playing (0.34 / r26 / y15), soft while
             // paused (0.18 / r14 / y8) — crossfaded by the same
             // .smooth that drives the breathing scale below.
-            // Batch 23: it also fades to nothing while the queue
+            // Batch 24: it also fades to nothing while the queue
             // is open, so the morph carries no shadow.
             .shadow(color: .black.opacity(
                         showQueue ? 0 : (engine.isPlaying ? 0.34 : 0.18)),
                     radius: showQueue ? 0 : (engine.isPlaying ? 26 : 14),
                     x: 0, y: showQueue ? 0 : (engine.isPlaying ? 15 : 8))
-            // Batch 23: morph source — the header thumbnail in
-            // the queue state is the matching destination
-            // (isSource: false). The frame interpolation is the
-            // diagonal flight; no opacity is involved.
-            .matchedGeometryEffect(id: "queueCover",
-                                   in: coverMorphNamespace,
-                                   properties: .frame,
-                                   isSource: true)
+            .position(x: frame.midX, y: frame.midY)
+            .animation(Self.queueMorphAnimation, value: showQueue)
             .animation(.smooth(duration: 0.48), value: engine.isPlaying)
-            .onAppear {
-                coverScale = engine.isPlaying ? 1 : 0.74
+            .allowsHitTesting(false)
+            .onAppear { coverScale = engine.isPlaying ? 1 : 0.74 }
+            .onChange(of: engine.isPlaying) { _, isPlaying in
+                // Breathing only (frame inset, smooth 0.48 via the
+                // .animation above); the pop lives in bounceScale.
+                coverScale = isPlaying ? 1 : 0.74
             }
-            .onChange(of: engine.isPlaying) { wasPlaying, isPlaying in
-                if !wasPlaying, isPlaying {
-                    // Start-play pop (MeloX): overshoot to 1.055
-                    // with a fast easeOut, then spring back to 1.0.
-                    // Only on the paused→playing edge.
-                    withAnimation(.easeOut(duration: 0.17)) {
-                        coverScale = 1.055
-                    }
-                    withAnimation(.spring(duration: 0.42, bounce: 0.24)
-                        .delay(0.17)) {
-                        coverScale = 1
-                    }
-                } else if wasPlaying, !isPlaying {
-                    withAnimation(.smooth(duration: 0.48)) {
-                        coverScale = 0.74
-                    }
-                }
-            }
+            .task(id: shouldBounce) { await animateBounce() }
+    }
+
+    /// Which frame the flying cover sits in. The big frame is the
+    /// measured full-size slot inset by the breathing scale
+    /// (MeloX's displayedArtworkPageFrame); the queue frame is
+    /// the measured header thumbnail. Both have analytic
+    /// fallbacks for the frames before the first measurement.
+    private func currentCoverFrame(zoneWidth: CGFloat, zoneHeight: CGFloat,
+                                   side: CGFloat) -> CGRect {
+        if showQueue {
+            return thumbFrame.width > 0 ? thumbFrame
+                : CGRect(x: 0, y: 12, width: 72, height: 72)
+        }
+        let full = bigFullFrame.width > 0
+            ? bigFullFrame
+            : CGRect(x: (zoneWidth - side) / 2, y: (zoneHeight - side) / 2,
+                     width: side, height: side)
+        let inset = full.width * (1 - coverScale) / 2
+        return full.insetBy(dx: inset, dy: inset)
+    }
+
+    /// MeloX bounce gate: the pop only runs on the artwork page
+    /// while playing (never on the queue thumbnail).
+    private var shouldBounce: Bool {
+        !showQueue && engine.isPlaying
+    }
+
+    /// Start-play pop, MeloX's animateBounce: 1.055 with a fast
+    /// easeOut, then a spring back to 1.0. Runs in a .task so its
+    /// transactions never collide with the frame animations.
+    private func animateBounce() async {
+        bounceScale = 1
+        guard shouldBounce else { return }
+        await Task.yield()
+        withAnimation(.easeOut(duration: 0.17)) {
+            bounceScale = 1.055
+        }
+        do {
+            try await Task.sleep(for: .milliseconds(170))
+        } catch {
+            return
+        }
+        withAnimation(.spring(duration: 0.42, bounce: 0.24)) {
+            bounceScale = 1
+        }
     }
 
     /// Title block (MeloX values, batch 21): title .title3
@@ -832,19 +948,26 @@ struct PlayerView: View {
 
     // MARK: Queue state (batch 23: matched-geometry morph)
 
-    /// Pinned queue header: the current track's cover at 72pt is
-    /// the morph destination — the big cover flies into this frame
-    /// (MeloX referenceHeight 72; frame-tracked landing ~73pt).
+    /// Pinned queue header: the thumbnail slot is an invisible
+    /// placeholder that only measures its frame (batch 24) — the
+    /// flying cover lands on it. It renders NO image and carries
+    /// NO matchedGeometryEffect: the old destination view was
+    /// inserted with an opacity transition (delay 0.10), which is
+    /// what made the thumbnail fade in separately after the gap.
     /// The header stays pinned above the scrolling list so the
     /// landing frame is always in the same place, including when
     /// the user has scrolled the queue and closes it again.
     private var queueHeader: some View {
         HStack(spacing: 12) {
-            CoverImage(url: engine.currentTrack?.coverUrl, size: 72)
-                .matchedGeometryEffect(id: "queueCover",
-                                       in: coverMorphNamespace,
-                                       properties: .frame,
-                                       isSource: false)
+            Color.clear
+                .frame(width: 72, height: 72)
+                .onGeometryChange(for: CGRect.self, of: { proxy in
+                    proxy.frame(in: .named(Self.coverZoneSpace))
+                }) { frame in
+                    if Self.frameChanged(thumbFrame, frame) {
+                        thumbFrame = frame
+                    }
+                }
             Text("播放队列（\(engine.queue.tracks.count)）")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.85))
@@ -876,9 +999,16 @@ struct PlayerView: View {
                     proxy.scrollTo(engine.queue.cursor, anchor: .center)
                 }
                 .onChange(of: engine.queue.cursor) { _, cursor in
-                    guard showQueue else { return }
                     withAnimation(.easeInOut(duration: 0.3)) {
                         proxy.scrollTo(cursor, anchor: .center)
+                    }
+                }
+                .onChange(of: showQueue) { _, isOpen in
+                    // The list is resident now (batch 24), so
+                    // onAppear only fires once — re-centre on the
+                    // current track each time the queue opens.
+                    if isOpen {
+                        proxy.scrollTo(engine.queue.cursor, anchor: .center)
                     }
                 }
             }
@@ -1143,13 +1273,14 @@ struct PlayerView: View {
     }
 
     private var volumeRow: some View {
-        // One strict midline for the whole row (MeloX parity): the
-        // glyphs and the custom slider (batch 14, SystemVolumeSlider)
-        // share the same fixed 30pt height with center alignment,
-        // so their centres coincide by construction. Batch 21: the
-        // AirPlay picker moves here, to the right end of the volume
-        // row (its MeloX position); the slider keeps the middle.
-        // The row itself is framed to 42 by the control block.
+        // One strict midline for the whole row: the glyphs and the
+        // custom slider (batch 14, SystemVolumeSlider) share the
+        // same fixed 30pt height with center alignment, so their
+        // centres coincide by construction. Batch 25: the AirPlay
+        // picker moved back to the middle of the bottom row (its
+        // original position); the slider takes the full width
+        // between the two speaker glyphs. The row itself is framed
+        // to 42 by the control block.
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: "speaker.fill")
                 .font(.system(size: 14))
@@ -1159,8 +1290,6 @@ struct PlayerView: View {
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 18))
                 .frame(width: 26, height: 30)
-            AirPlayRoutePicker()
-                .frame(width: 40, height: 40)
         }
         .foregroundStyle(.white.opacity(0.55))
     }
@@ -1183,16 +1312,19 @@ struct PlayerView: View {
         }
     }
 
-    /// Bottom row (batch 21): comments on the left, queue on the
-    /// right, nothing in the middle — the AirPlay picker moved up
-    /// to the volume row (MeloX layout). The single exception to
-    /// the bare-glyph look is the queue button's active state
-    /// (queue open), which uses the MeloX filled white disc.
+    /// Bottom row (batch 25): comments on the left, AirPlay in the
+    /// middle, queue on the right — the AirPlay picker moved back
+    /// here from the volume row (its original position). The single
+    /// exception to the bare-glyph look is the queue button's active
+    /// state (queue open), which uses the MeloX filled white disc.
     private var bottomBar: some View {
         HStack(spacing: 0) {
             bareIconButton(systemImage: "text.bubble", label: "评论") {
                 showComments = true
             }
+            Spacer()
+            AirPlayRoutePicker()
+                .frame(width: 44, height: 44)
             Spacer()
             queueButton
         }

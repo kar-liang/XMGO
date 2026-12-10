@@ -37,6 +37,15 @@ struct HistoryView: View {
     @State private var showLogin = false
     @State private var statusText: String?
 
+    // Batch 25 item 4: which track is currently being located /
+    // started. Set the instant the row is tapped so the row can show
+    // a spinner + dim immediately, long before locateTrack and the
+    // catalogue paging finish. Cleared by resume() on every exit
+    // (success, fallback success, failure, cancellation) as long as
+    // this track is still the pending one.
+    @State private var pendingTrackId: String?
+    @State private var resumeTask: Task<Void, Never>?
+
     private var store: LibraryStore { services.library }
     private var isEmpty: Bool { store.isEmpty(segment: 1) }
 
@@ -117,7 +126,18 @@ struct HistoryView: View {
             }
             ForEach(store.histItems, id: \.trackId) { record in
                 Button {
-                    Task { await resume(record) }
+                    // Batch 25 item 4: instant feedback. .plain rows
+                    // have no press highlight, and resume() can take
+                    // seconds (locateTrack + catalogue paging), so
+                    // mark the row pending right here, before the
+                    // Task even starts. Re-tapping the same track
+                    // while it is pending is ignored; tapping another
+                    // track cancels the in-flight one and switches.
+                    if pendingTrackId == record.trackId { return }
+                    resumeTask?.cancel()
+                    pendingTrackId = record.trackId
+                    statusText = nil
+                    resumeTask = Task { await resume(record) }
                 } label: {
                     HStack(spacing: 12) {
                         CoverImage(url: record.coverUrl, size: 46)
@@ -139,9 +159,17 @@ struct HistoryView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
+                        if pendingTrackId == record.trackId {
+                            // Batch 25 item 4: the system-standard
+                            // spinner, nothing custom — plain
+                            // ProgressView (UIActivityIndicatorView),
+                            // default size, following the system.
+                            ProgressView()
+                        }
                     }
                 }
                 .buttonStyle(.plain)
+                .opacity(pendingTrackId == record.trackId ? 0.6 : 1)
                 .onAppear {
                     if record.trackId == store.histItems.last?.trackId {
                         Task { await store.loadMore(segment: 1, services: services) }
@@ -161,6 +189,10 @@ struct HistoryView: View {
     // MARK: actions
 
     private func resume(_ record: HistoryRecord) async {
+        // Batch 25 item 4: clear the pending mark on every exit, but
+        // only if this track is still the pending one — if the user
+        // tapped another track meanwhile, that track owns the mark.
+        defer { if pendingTrackId == record.trackId { pendingTrackId = nil } }
         do {
             let history = try services.history()
             let hint = try await history.locateTrack(
@@ -207,12 +239,17 @@ struct HistoryView: View {
             engine.queueExtender = { await pager.next() }
             engine.seek(to: record.position)
         } catch {
+            // Batch 25 item 4: a cancelled attempt (user tapped
+            // another track) must not fall through to the single-track
+            // fallback or leave an error message behind.
+            if error is CancellationError { return }
             do {
                 let track = try await services.makeClient().track(
                     trackId: record.trackNumber)
                 engine.play(track: track)
                 engine.seek(to: record.position)
             } catch {
+                if error is CancellationError { return }
                 statusText = describe(error)
             }
         }
