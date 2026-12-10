@@ -137,3 +137,25 @@ final class ThemeStore {
         defaults.set(value.rawValue, forKey: Self.appearanceKey)
     }
 }
+
+// MARK: - Per-view appearance
+
+/// Applies the runtime appearance override inside this view's own
+/// hierarchy. A sheet / full-screen cover presented from the root
+/// does not re-apply the root view's .preferredColorScheme after it
+/// is already on screen (the account sheet stayed dark while the
+/// home behind it had already turned light), so every presented
+/// root carries its own copy and follows live changes.
+extension View {
+    func xmgoAppearance() -> some View {
+        modifier(XmgoAppearanceModifier())
+    }
+}
+
+private struct XmgoAppearanceModifier: ViewModifier {
+    @Environment(ThemeStore.self) private var themeStore
+
+    func body(content: Content) -> some View {
+        content.preferredColorScheme(themeStore.preferredColorScheme)
+    }
+}

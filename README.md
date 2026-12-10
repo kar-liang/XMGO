@@ -553,8 +553,7 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 - 频道合并（已做，本地未推）：HomeFeedStore.load() 默认频道先上屏，再顺序拉其余频道 home(pageId:)，分区逐个追加，标题加「频道名 · 分区名」前缀区分同名分区；单频道失败静默跳过；快照写合并后的完整内容。只改 HomeView.swift。
 - 分类热门、更多榜单（已做，本地未推）：榜单 rankTabs/rankElements 已移植进 XmlyDiscovery.swift（模型在 Models.swift），新建 HomeExtraSections.swift 两个 helper——分类热门（browse.categories + albums sort 3 最多播放，前 5 个分类、一行一个分类名）、更多榜单（已移植的 XmlyRanking.hot()，一行一个分类热榜，最多 5 行，丢弃回退到全站榜的重复行）；rankTabs/rankElements 未用于首页行（上游首页榜单行本身就是 hot()，前者是发现页榜单浏览器用的，留待以后）。HomeFeedStore.load() 已接线：频道分区后追加两类行、按标题去重、快照写合并后的完整内容。 **构建修（2026-12-10 17:48）：0.5.9 第 3 次尝试 1 分 08 秒真编译失败，3 条错误全在 HomeExtraSections.swift（:23/:78/:79 调 services.browse()/ranking()），AppServices 是 @MainActor，普通 enum 调不了；修法：enum 加 @MainActor（只被已是 @MainActor 的 HomeFeedStore.load() 调用，行为不变）。前两次失败是 runner 容量不足，与代码无关。** **已交付（2026-12-10 18:21）：修后运行 #93 第 1 次尝试又因容量排队 15 分钟被取消，第 2 次尝试 18:09 重跑，18:21 成功，Release v0.5.9-93，IPA 已核验（0.5.9、「喜马 Lite」、com.karliang.xmgo、UIBackgroundModes 含 audio、无 PlugIns）并直接发聊天。Yuan 2026-12-10 19:45 真机确认三项全过：队列页标题专辑名、首页新增三类行、首页打开速度。**
 
-## 第三十一批（0.6.0，本地已做待构建）：设置页完善（Yuan 2026-12-10 19:52）。账号页分四组：外观 / 存储 / 账号 / 关于。
-
+## 第三十一批（0.6.0，已交付 v0.6.0-94）：设置页完善（Yuan 2026-12-10 19:52）。账号页分四组：外观 / 存储 / 账号 / 关于。构建一次成功（运行 #94，20:06 触发、约 20:18 完成），IPA 已核验（0.6.0、「喜马 Lite」、com.karliang.xmgo、UIBackgroundModes 含 audio、无 PlugIns）并直接发聊天。待真机验证：主题色切换、深色模式各页、缓存清理、账号切换（老账号自动迁移）、预加载切集速度。
 - 主题色：新建 ThemeStore.swift，6 色（橙 #E9552D 默认、红 #E53935、蓝 #2E7CF6、绿 #1FA47A、紫 #7C5CFC、玫红 #E84393），存 UserDefaults（xmgo.themeColor.v1）；根视图 .tint 改读动态主题色，全仓不再引用静态 AccentColor 资源（启动图仍用自己的 SplashOrange）；设置行图标 .red 改跟主题色；「我的」页头像 1pt 圆框自动跟随。退出登录卡的红保留 destructive 语义红，未跟主题色。
 - 深色模式：ThemeStore 三档（跟随系统 / 浅色 / 深色，xmgo.appearance.v1），根视图挂 .preferredColorScheme（系统档传 nil）。评论页 6 处白卡底改 secondarySystemGroupedBackground；其余写死白/黑都在播放页/专辑页深色氛围背景上，未动。深色下全 App 逐页效果待真机验证。
 - 缓存清理：DiskCache / DiskImageCache 各加 totalSize() 与 clearAll()（图片缓存同时清内存 NSCache，只删各自目录文件）。账号页「存储」组两行（图片缓存 / 数据缓存），右端显示占用（ByteCountFormatter），点行弹确认框，清完重算显示 0 KB；大小页面出现时异步算。
@@ -562,6 +561,13 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 - 关于组：版本行读 Bundle 的 CFBundleShortVersionString + CFBundleVersion；许可证行进 LicenseView.swift（AGPL 简要说明 + 链到上游 LICENSE，因仓库根目录暂无 LICENSE 文件）；源码行 Link 到 https://github.com/kar-liang/XMGO。
 - 退出登录二次确认：点卡先弹确认框，确认后走原流程；有剩余账号时留在账号页显示新当前账号，只有删空才 dismiss。
 - 预加载下一集（Yuan 2026-12-10 19:57 追加）：播放设置加开关（xmgo.playback.preloadNext.v1，默认开）。当前集起播后后台 resolve 紧邻下一集并建好 AVPlayerItem（含 loadValuesAsynchronously 预热），只预取一集；切集时集 id + 音质一致则直接用预取 item 跳过 resolve，否则丢弃重解析；预取失败静默；切集/换队/停止/删队时丢弃。音质切换会丢弃音质不一致的预取 item。
+
+## 第三十二批（0.6.1，本地已做待构建）：0.6.0 两处真机反馈修复（Yuan 2026-12-10 22:19，附两张截图）。
+
+- 深色模式在账号页不实时生效：.preferredColorScheme 只挂在 App 根视图上，账号页是 sheet，弹出来之后再改设置，sheet 不会跟着根视图变（截图里首页已变浅色、账号页仍深色）。修法：ThemeStore.swift 新增 .xmgoAppearance() 修饰符（读环境里的 ThemeStore、挂 .preferredColorScheme），AccountView 根 NavigationStack 上挂一份，sheet 自己带一份，改了立即生效。其他 sheet 打开时从 presenter 继承当时档位，不用动。
+- 缓存清理确认框离点的行太远：三个 .confirmationDialog 原来都挂在整页 NavigationStack 上，iOS 26 的确认框按挂载视图锚定，落到了页面顶部。修法：三个确认框分别挪到触发它的按钮上（图片缓存行、数据缓存行、退出登录卡），弹出来贴着被点的行。退出登录的确认框同样处理。
+
+
 
 
 - 5. 缓冲加载圈去掉（Yuan 2026-12-10 15:29）：PlayPauseMorphLabel 的外圈 ProgressView 转圈删掉，三处（MiniPlayer、播放页、首页正在播放行）只剩图标；缓冲时图标保持不动、无任何转圈提示。isBuffering/ringSize/ringTint 参数与三处调用点的多余实参一并清理。

@@ -72,55 +72,12 @@ struct AccountView: View {
                 await accountStore.refreshProfile()
                 refreshCacheSizes()
             }
-            .confirmationDialog(
-                "清理图片缓存？",
-                isPresented: $confirmClearImages
-            ) {
-                Button("清理", role: .destructive) {
-                    Task.detached {
-                        DiskImageCache.clearAll()
-                        await MainActor.run { refreshCacheSizes() }
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将删除已缓存的封面与头像图片，下次打开时重新下载。")
-            }
-            .confirmationDialog(
-                "清理数据缓存？",
-                isPresented: $confirmClearData
-            ) {
-                Button("清理", role: .destructive) {
-                    Task.detached {
-                        DiskCache.clearAll()
-                        await MainActor.run { refreshCacheSizes() }
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将删除首页、订阅、历史与专辑的本地快照，下次打开时重新联网加载。")
-            }
-            .confirmationDialog(
-                "退出当前账号？",
-                isPresented: $confirmLogout
-            ) {
-                Button("退出登录", role: .destructive) {
-                    loggingOut = true
-                    Task {
-                        await accountStore.logout()
-                        services.invalidateLibrary()
-                        loggingOut = false
-                        // Batch 31: other saved accounts stay, and
-                        // logout falls through to the next one — only
-                        // dismiss when none remain.
-                        if !accountStore.isLoggedIn { dismiss() }
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将删除当前账号的登录凭据与本机个人缓存；其他已保存的账号不受影响。")
-            }
         }
+        // Batch 32: the account page is a sheet — the root view's
+        // .preferredColorScheme does not re-apply to an already
+        // presented sheet, so this page carries its own copy and
+        // follows light/dark switches live.
+        .xmgoAppearance()
     }
 
     // MARK: Profile card
@@ -220,6 +177,25 @@ struct AccountView: View {
                                sizeText: formatSize(imageCacheSize))
                 }
                 .buttonStyle(.plain)
+                // Batch 32: the dialog lives on the tapped row, not
+                // on the whole page — iOS 26 anchors the popover to
+                // the view the modifier is attached to, and on the
+                // NavigationStack it landed at the top of the page,
+                // far from the row that was tapped.
+                .confirmationDialog(
+                    "清理图片缓存？",
+                    isPresented: $confirmClearImages
+                ) {
+                    Button("清理", role: .destructive) {
+                        Task.detached {
+                            DiskImageCache.clearAll()
+                            await MainActor.run { refreshCacheSizes() }
+                        }
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("将删除已缓存的封面与头像图片，下次打开时重新下载。")
+                }
 
                 Divider().padding(.leading, 56)
 
@@ -230,6 +206,20 @@ struct AccountView: View {
                                sizeText: formatSize(dataCacheSize))
                 }
                 .buttonStyle(.plain)
+                .confirmationDialog(
+                    "清理数据缓存？",
+                    isPresented: $confirmClearData
+                ) {
+                    Button("清理", role: .destructive) {
+                        Task.detached {
+                            DiskCache.clearAll()
+                            await MainActor.run { refreshCacheSizes() }
+                        }
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("将删除首页、订阅、历史与专辑的本地快照，下次打开时重新联网加载。")
+                }
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground), in:
                             RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -494,6 +484,28 @@ struct AccountView: View {
         }
         .buttonStyle(.plain)
         .disabled(loggingOut)
+        // Batch 32: same anchoring fix as the cache rows — the
+        // dialog sits on the logout card, not on the whole page.
+        .confirmationDialog(
+            "退出当前账号？",
+            isPresented: $confirmLogout
+        ) {
+            Button("退出登录", role: .destructive) {
+                loggingOut = true
+                Task {
+                    await accountStore.logout()
+                    services.invalidateLibrary()
+                    loggingOut = false
+                    // Batch 31: other saved accounts stay, and
+                    // logout falls through to the next one — only
+                    // dismiss when none remain.
+                    if !accountStore.isLoggedIn { dismiss() }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除当前账号的登录凭据与本机个人缓存；其他已保存的账号不受影响。")
+        }
     }
 
     private var membershipText: String {
