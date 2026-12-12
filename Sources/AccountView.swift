@@ -424,6 +424,19 @@ struct AccountView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+
+                Divider().padding(.leading, 56)
+
+                // Batch 33: playback log viewer — the log only
+                // covers playback (last 3 days), kept in its own
+                // Caches directory so cache clearing never deletes it.
+                NavigationLink {
+                    LogView()
+                } label: {
+                    settingsRow(icon: "list.clipboard", title: "运行日志",
+                                showsChevron: true)
+                }
+                .buttonStyle(.plain)
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground), in:
                             RoundedRectangle(cornerRadius: 22, style: .continuous))

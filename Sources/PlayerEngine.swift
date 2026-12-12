@@ -439,7 +439,24 @@ final class PlayerEngine {
             sourceAlbumId: sourceAlbumId,
             source: source ?? (sourceAlbumId.isEmpty ? "custom" : "album"))
         persistSession()
+        // Batch 33: playback log, node 1 — a user-initiated play
+        // starts here (cold-start restore goes through
+        // restoreLastSession instead, so it is not logged as a play).
+        // currentTrack is bounds-checked (PlaybackQueue.current);
+        // do not index queue.tracks directly here.
+        if let first = currentTrack {
+            AppLog.info(.playback, "开始播放 \(trackLabel(first))")
+        }
         loadCurrent(autoplay: true, startPosition: nil, manualReplay: false)
+    }
+
+    /// Short label for the log: album + episode title + numeric id.
+    /// The id is the plain catalogue number, never a URL.
+    private func trackLabel(_ track: Track) -> String {
+        let title = track.album.isEmpty
+            ? "《\(track.title)》"
+            : "《\(track.album)》-《\(track.title)》"
+        return "\(title)(id=\(track.number))"
     }
 
     /// Plays a single track as a one-item custom queue.
@@ -801,6 +818,10 @@ final class PlayerEngine {
         do {
             client = try resolveClient()
         } catch {
+            // Batch 33: client construction failing means the
+            // resolve never started; the resolve wrapper below
+            // only covers failures inside resolve() itself.
+            AppLog.error(.resolve, "创建客户端失败 \(AppLog.errorDetail(error))")
             fail(error)
             return
         }
@@ -827,6 +848,10 @@ final class PlayerEngine {
                     trackId: track.number, quality: preferredQuality)
                 guard let self, self.epoch == myEpoch,
                       self.currentTrack?.id == track.id else { return }
+                // Batch 33: playback log, node 2 — resolve succeeded
+                // (the failure side is logged once inside
+                // XmlyClient.resolve, so this catch stays quiet).
+                AppLog.info(.resolve, "解析成功 \(track.number) 音质=\(audio.actualQuality)")
                 self.apply(audio: audio, startPosition: startPosition,
                            manualReplay: manualReplay)
             } catch {
@@ -927,6 +952,10 @@ final class PlayerEngine {
                   self.prefetched == nil else { return }
             self.prefetched = PrefetchedItem(
                 trackId: next.id, quality: quality, audio: audio, item: item)
+            // Batch 33: the prefetch resolve failure is already
+            // logged once by XmlyClient.resolve; only the success
+            // is logged here (one line per track at most).
+            AppLog.info(.resolve, "预加载成功 下一集\(self.trackLabel(next)) 音质=\(quality ?? "自动")")
         }
     }
 
@@ -950,9 +979,25 @@ final class PlayerEngine {
         })
         itemTokens.append(center.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self, weak item] note in
+            guard let self, let item, self.player.currentItem === item else { return }
+            // Batch 33: the notification carries the error; log the
+            // player detail before the generic user-facing message.
+            if let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error {
+                AppLog.error(.player, "播放中断 \(AppLog.errorDetail(error))")
+            } else {
+                AppLog.error(.player, "播放中断（无错误信息）")
+            }
+            MainActor.assumeIsolated { self.failMessage("音频读取中断，请重试") }
+        })
+        itemTokens.append(center.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
         ) { [weak self, weak item] _ in
             guard let self, let item, self.player.currentItem === item else { return }
-            MainActor.assumeIsolated { self.failMessage("音频读取中断，请重试") }
+            // A stall never reaches the failed paths above, so
+            // without this a "won't play" that is really endless
+            // buffering would leave no trace in the log at all.
+            AppLog.warn(.player, "播放卡住（缓冲中断）")
         })
     }
 
@@ -960,6 +1005,14 @@ final class PlayerEngine {
         guard player.currentItem === item else { return }
         switch item.status {
         case .failed:
+            // Batch 33: log the player error (domain + code) before
+            // the user-facing message; failMessage itself stays
+            // log-free so a failure is recorded exactly once.
+            if let error = item.error {
+                AppLog.error(.player, "播放器加载失败 \(AppLog.errorDetail(error))")
+            } else {
+                AppLog.error(.player, "播放器加载失败（无错误信息）")
+            }
             failMessage(item.error?.localizedDescription ?? "载入音频失败")
         case .readyToPlay:
             let itemDuration = item.duration.seconds
@@ -1009,6 +1062,8 @@ final class PlayerEngine {
     /// Shared end-of-queue landing (also used when a queue extension
     /// fetch comes back empty).
     private func concludeAtQueueEnd() {
+        // Batch 33: the queue finished normally.
+        AppLog.info(.playback, "队列播完")
         wantsPlayback = false
         player.pause()
         state = .ended
@@ -1076,6 +1131,9 @@ final class PlayerEngine {
         saveProgressForCurrent(force: true)
         queue.cursor = index
         persistSession()
+        // Batch 33: one line per track switch (manual next/previous,
+        // queue tap, or auto-advance — all funnel through here).
+        AppLog.info(.playback, "切集 \(trackLabel(queue.tracks[index]))")
         loadCurrent(autoplay: true, startPosition: nil, manualReplay: false)
     }
 
@@ -1132,6 +1190,9 @@ final class PlayerEngine {
                 sessionActive = true
             }
         } catch {
+            // Batch 33: the audio-session failure never reaches the
+            // resolve path, so it gets its own log line here.
+            AppLog.error(.player, "无法启用音频输出 \(AppLog.errorDetail(error))")
             failMessage("无法启用音频输出")
             return
         }

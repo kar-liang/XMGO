@@ -562,7 +562,7 @@ Slider 自绘音量行）。PlayerEngine 零改动；MARKETING_VERSION
 - 退出登录二次确认：点卡先弹确认框，确认后走原流程；有剩余账号时留在账号页显示新当前账号，只有删空才 dismiss。
 - 预加载下一集（Yuan 2026-12-10 19:57 追加）：播放设置加开关（xmgo.playback.preloadNext.v1，默认开）。当前集起播后后台 resolve 紧邻下一集并建好 AVPlayerItem（含 loadValuesAsynchronously 预热），只预取一集；切集时集 id + 音质一致则直接用预取 item 跳过 resolve，否则丢弃重解析；预取失败静默；切集/换队/停止/删队时丢弃。音质切换会丢弃音质不一致的预取 item。
 
-## 第三十二批（0.6.1，本地已做待构建）：0.6.0 两处真机反馈修复（Yuan 2026-12-10 22:19，附两张截图）。
+## 第三十二批（0.6.1，已交付 v0.6.1-95）：0.6.0 两处真机反馈修复（Yuan 2026-12-10 22:19，附两张截图）。构建 #95 前 7 次尝试均因 runner 容量不足被取消，第 8 次 08:26 重跑、08:28 成功，IPA 已核验（0.6.1、「喜马 Lite」、com.karliang.xmgo、UIBackgroundModes 含 audio、无 PlugIns）并直接发聊天。Yuan 2026-12-11 09:15 真机确认两处都正常了。
 
 - 深色模式在账号页不实时生效：.preferredColorScheme 只挂在 App 根视图上，账号页是 sheet，弹出来之后再改设置，sheet 不会跟着根视图变（截图里首页已变浅色、账号页仍深色）。修法：ThemeStore.swift 新增 .xmgoAppearance() 修饰符（读环境里的 ThemeStore、挂 .preferredColorScheme），AccountView 根 NavigationStack 上挂一份，sheet 自己带一份，改了立即生效。其他 sheet 打开时从 presenter 继承当时档位，不用动。
 - 缓存清理确认框离点的行太远：三个 .confirmationDialog 原来都挂在整页 NavigationStack 上，iOS 26 的确认框按挂载视图锚定，落到了页面顶部。修法：三个确认框分别挪到触发它的按钮上（图片缓存行、数据缓存行、退出登录卡），弹出来贴着被点的行。退出登录的确认框同样处理。
@@ -655,3 +655,25 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 6. 评论页布局改成 MeloX 式（Yuan 2026-12-09 22:37，附 MeloX 评论截图）：浅灰底 + 白色大圆角卡片体系。要点：顶部 grabber + 居中标题「评论」+ 右上圆形 ✕ 关闭钮；标题下一张白卡放当前集信息（封面小图 + 集标题 + 专辑/主播）；分区标题（如「热门评论」）；评论全部装进一张白色大圆角卡，行结构为左圆头像、昵称灰色小字在正文上方、正文黑色、底部一行日期（左灰）与点赞图标+计数（右灰），行间细分隔线从正文处起（不贯穿头像）。范围：单集评论页（播放页进入的那个）；既有能力保留——回复浏览、评论点赞、删自己的评论，全部按新布局重排；专辑评价页本条不动。呈现方式随 MeloX 改为 sheet（现为 NavigationStack 内 push），实现时注意与播放页既有手势/关闭逻辑衔接。
 7. 播放页队列展开/收起动画与 MeloX 不一样（Yuan 2026-12-09 22:40）：现状是第十一批照 MeloX 样子自实现的近似版（封面 matchedGeometry 缩到左上 60pt + 列表 move/opacity 入场 + spring），没有逐帧复刻原版参数，手感不同。修法：先读 MeloX 源码里队列形变的具体实现，按其参数对齐重写；只借行为参数、不抄代码（GPL 口径同此前）。**源码走查结论（2026-12-09）：MeloX 根本不是「封面缩成小图」的形变——它是整页切换：封面页与队列页是两个 resident page，靠 NowPlayingPageTransition/MotionSpec 的物理弹簧（MotionSpec.appleMusic26：stiffness/damping 40 系，元素时长 0.22–0.44 分层）做交叉过渡，歌曲标题行是两页共享元素、按 songHeaderTravel 位移衔接，队列内容带 scale+opacity 入场。我方第十一批的 matchedGeometry 缩封面方案与它结构就不同，这就是手感差的根源。对齐方案：改成页切换式——队列态下封面页内容整体退场（缩放+淡出）、队列页浮现，标题行共享衔接，弹簧参数按 MotionSpec 的量级取（时长约 0.35–0.45、spring bounce 约 0.1–0.2 级），实现时以真机手感微调。**
 8. 全 App 动画对齐 MeloX（Yuan 2026-12-09 23:06 追加）：除条目 1/2/7 已对齐的之外，其余动画（播放页呈现、专辑页交叉淡入、列表加载、Splash 淡出、各 sheet/菜单等）凡 MeloX 有对应场景的按其 MotionSpec 参数对齐；无对应的只把曲线/时长归入 MeloX 参数家族，不新增功能性动画。已派工盘点+修改，完成后并入 0.5.0 一起出包。
+
+## 第三十三批（0.6.2，本地已做待构建）：播放运行日志（Yuan 2026-12-11 18:42）。他有时遇到无法播放的问题，靠日志定位卡在哪一步。范围：只记播放相关，只保留最近 3 天。
+
+- 日志器（新建 Sources/AppLog.swift）：级别 info / warn / error，每条带时间戳（精确到秒）与分类（playback / resolve / player）。内存环形缓冲（最近 500 条）+ 落盘：每天一个文件，Caches/xmgo-logs/log-YYYY-MM-DD.txt（与 xmgo-disk-cache、xmgo-image-cache 分开，缓存清理不删日志）；启动时（XMGOApp.init 调 AppLog.startUp()，首次写入时也兜底）删 3 天前的文件。全部状态走一条串行队列，引擎（@MainActor）与客户端后台任务都能调。读接口：最近 3 天全部条目（倒序）、仅错误、导出文本、清空（删文件 + 清内存）；读走文件不走内存缓冲，杀 App 重进后日志还在。绝不记敏感信息：不记密码、token、完整签名 URL；URL 只记 host + path + 查询参数名（不记值），错误文本先过一遍 URL 脱敏再记。
+- 接入点（只加日志调用，播放逻辑一字未动）：
+  - PlayerEngine.play(tracks:)：点播开始记 1 条（专辑-集标题 + 集 id）；冷启动恢复走 restoreLastSession，不进这条，不会误记。
+  - loadCurrent：解析成功记 1 条（集 id + 实际音质）；创建客户端失败记 1 条 error；解析失败不记——由 XmlyClient.resolve 包装器统一记 1 条（Xmly 错误码即失败步骤，HTTP 状态在 message 里），只调用方 loadCurrent 与预加载走 resolve，音质菜单的 availableQualities 不走这里、不记。
+  - maybePrefetchNext：预加载成功记 1 条（下一集 + 音质）；失败由 resolve 包装器记。
+  - 播放器失败：itemStatusChanged .failed 记 NSError domain + code + 描述；FailedToPlayToEndTime 从通知 userInfo 取错误记；activateSessionAndPlay 音频会话启用失败记。failMessage 本身不记日志，避免一次失败记两条。
+  - selectIndex：切集记 1 条（手动上下集、点队列、自动推进都汇到这里）；concludeAtQueueEnd：队列播完记 1 条。
+  - 正常一次播放成功只记 2 条（开始播 + 解析成功），切集 2 条（切集 + 解析成功）；不记心跳、不记开始出声。
+- UI（新建 Sources/LogView.swift，账号页设置组加「运行日志」行，图标 list.clipboard）：NavigationLink 推进，列表倒序、错误行红点 + 红字；顶部「全部 / 仅错误」分段筛选；右上分享（ShareLink 导出最近 3 天为 xmgo-log-YYYY-MM-DD.txt，先写临时目录再分享）与清空（确认框挂在按钮上，0.6.1 的锚定教训）；空日志显示「暂无日志」。只用语义色（.primary/.secondary/.red），不写死白/黑；页面在账号 sheet 的 NavigationStack 内，继承 .xmgoAppearance()。
+- 版本号：project.yml MARKETING_VERSION 0.6.1 → 0.6.2。
+
+**待真机验证清单**（新增，第三十三批）：
+
+- [ ] 播一集后进账号页 → 运行日志：能看到「开始播放」与「解析成功」两条，时间与集名对得上；切集后多一条「切集」。
+- [ ] 播一个播不了的集：日志里出现 error 行，带错误码（如 permission_denied / HTTP 状态），分享导出的文本文件里同样能看到。
+- [ ] 分享导出：导出的 txt 文件名带当天日期，内容是最近 3 天、按时间正序，能正常发出去。
+- [ ] 清空：确认框贴着按钮弹，确认后列表变「暂无日志」，再播一集后又有新记录。
+- [ ] 保留期：3 天前的日志文件被清理（改系统日期或等 3 天后看）；缓存清理（图片/数据）不删日志。
+- [ ] 深色模式：日志页在深色下文字与背景正常，错误红字可读。

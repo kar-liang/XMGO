@@ -46,6 +46,8 @@ struct XMGOApp: App {
 
     init() {
         _themeStore = State(initialValue: ThemeStore())
+        // Batch 33: prune playback-log files older than 3 days.
+        AppLog.startUp()
     }
 
     var body: some Scene {

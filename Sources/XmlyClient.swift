@@ -1277,8 +1277,27 @@ final class XmlyClient {
     /// Simplified upstream `resolve`: direct play URLs first (playUrl64/32,
     /// then the encrypted playUrlList when logged in), paid endpoint as the
     /// fallback. No quota consultation (see file header).
+    /// Batch 33: the wrapper logs resolve failures (one line, with the
+    /// Xmly error code — which is also the failing step — and the HTTP
+    /// status when the request layer raised one), then rethrows. The
+    /// only callers are the player's loadCurrent and its prefetcher,
+    /// so this is exactly the playback resolve path; the quality
+    /// menu's availableQualities() does not go through here and
+    /// stays unlogged.
     func resolve(trackId: String, force: Bool = false, preferCached: Bool = false,
                  quality requestedQuality: String? = nil) async throws -> ResolvedAudio {
+        do {
+            return try await resolveImpl(trackId: trackId, force: force,
+                                         preferCached: preferCached,
+                                         quality: requestedQuality)
+        } catch {
+            AppLog.error(.resolve, "解析失败 trackId=\(trackId) \(AppLog.errorDetail(error))")
+            throw error
+        }
+    }
+
+    private func resolveImpl(trackId: String, force: Bool = false, preferCached: Bool = false,
+                             quality requestedQuality: String? = nil) async throws -> ResolvedAudio {
         if closed {
             throw XmlyException(code: "client_closed", message: "连接已关闭",
                                 definitive: true)
