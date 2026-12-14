@@ -56,7 +56,7 @@ private enum CommentsStyle {
     }
 }
 
-/// Centred-title header with a round white button: ✕ (close) on the
+/// Centred-title header with a round button: ✕ (close) on the
 /// main comment page, a back chevron on the replies page.
 private struct CommentsHeader: View {
     let title: String
@@ -87,7 +87,7 @@ private struct CommentsHeader: View {
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.secondary)
                 .frame(width: 30, height: 30)
-                .background(Color.white, in: Circle())
+                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(showsBack ? "返回" : "关闭")
