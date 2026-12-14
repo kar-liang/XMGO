@@ -1,3 +1,4 @@
+import CommonCrypto
 import Foundation
 
 // MARK: - AI manuscript service (batch 46)
@@ -44,17 +45,57 @@ enum ManuscriptService {
             return nil
         }
         let download = try await downloadText(from: url)
-        // Batch 50: on device (0.6.12) the txt turned out to be
-        // hex-encoded ciphertext, not readable text. Until the
-        // decryption is identified (probe candidate t), say so
-        // plainly instead of rendering a wall of hex.
-        if looksLikeHexCiphertext(download.text) {
-            throw ManuscriptServiceError.downloadFailed(
-                "文稿文件已加密，暂时无法解析")
+        // Batch 54: the txt is hex-encoded DES/ECB ciphertext.
+        // The key was recovered from the official Android app
+        // (EncryptUtil key "read_asr_track_key" =
+        // "xmly&asr&track&2022@#$%^&", DES uses its first 8
+        // bytes) and verified against a device-downloaded file:
+        // the plaintext is the AIDoc JSON timeline.
+        var text = download.text
+        if looksLikeHexCiphertext(text) {
+            guard let decrypted = decryptAIDoc(text) else {
+                throw ManuscriptServiceError.downloadFailed(
+                    "文稿解密失败，请重试")
+            }
+            text = decrypted
         }
-        let content = parse(download.text)
+        let content = parse(text)
         cache[trackId] = content
         return content
+    }
+
+    /// DES/ECB/PKCS7 decrypt of the hex-encoded AIDoc file.
+    /// Returns the UTF-8 plaintext, or nil when the hex or
+    /// the decryption does not check out.
+    static func decryptAIDoc(_ hexText: String) -> String? {
+        let trimmed = hexText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count % 2 == 0 else { return nil }
+        var cipher = Data()
+        cipher.reserveCapacity(trimmed.count / 2)
+        var index = trimmed.startIndex
+        while index < trimmed.endIndex {
+            let next = trimmed.index(index, offsetBy: 2)
+            guard let byte = UInt8(trimmed[index..<next], radix: 16) else {
+                return nil
+            }
+            cipher.append(byte)
+            index = next
+        }
+        let key = Array("xmly&asr".utf8)
+        let capacity = cipher.count + kCCBlockSizeDES
+        var out = [UInt8](repeating: 0, count: capacity)
+        var outLength = 0
+        let status = CCCrypt(
+            CCOperation(kCCDecrypt),
+            CCAlgorithm(kCCAlgorithmDES),
+            CCOptions(kCCOptionECBMode | kCCOptionPKCS7Padding),
+            key, key.count,
+            nil,
+            [UInt8](cipher), cipher.count,
+            &out, capacity,
+            &outLength)
+        guard status == kCCSuccess else { return nil }
+        return String(bytes: Array(out[..<outLength]), encoding: .utf8)
     }
 
     /// True when the text is one long hex string (the AIDoc
@@ -138,6 +179,14 @@ enum ManuscriptService {
     static func parse(_ text: String) -> ManuscriptContent {
         let rawHead = String(text.prefix(2000))
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Batch 54: the decrypted AIDoc shape — an array of
+        // {start, end, text, wordPieces: [{start, end, word}]}
+        // with millisecond times. Parsed specifically so the
+        // word pieces stay attached to their sentence instead
+        // of becoming one-character lines of their own.
+        if trimmed.hasPrefix("["), let lines = parseAIDoc(text), !lines.isEmpty {
+            return ManuscriptContent(lines: lines, timed: true, rawHead: rawHead)
+        }
         if trimmed.hasPrefix("[") || trimmed.hasPrefix("{") {
             if let lines = parseJSON(text), !lines.isEmpty {
                 return ManuscriptContent(lines: lines, timed: true, rawHead: rawHead)
@@ -157,6 +206,42 @@ enum ManuscriptService {
             return ManuscriptContent(lines: lines, timed: true, rawHead: rawHead)
         }
         return ManuscriptContent(lines: paragraphs(text), timed: false, rawHead: rawHead)
+    }
+
+    // MARK: AIDoc JSON (batch 54)
+
+    private static func parseAIDoc(_ text: String) -> [TimedLine]? {
+        guard let decoded = try? JSONDecoder().decode(JSONValue.self,
+                                                      from: Data(text.utf8)),
+              let items = decoded.arrayValue else { return nil }
+        var lines: [TimedLine] = []
+        for item in items {
+            guard let map = item.objectValue,
+                  let startMs = map["start"]?.doubleValue,
+                  let lineText = map["text"]?.stringValue?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !lineText.isEmpty else { continue }
+            var words: [TimedWord] = []
+            if let pieces = map["wordPieces"]?.arrayValue {
+                for piece in pieces {
+                    guard let pieceMap = piece.objectValue,
+                          let wordStart = pieceMap["start"]?.doubleValue,
+                          let wordEnd = pieceMap["end"]?.doubleValue,
+                          let word = pieceMap["word"]?.stringValue,
+                          !word.isEmpty else { continue }
+                    words.append(TimedWord(start: wordStart / 1000,
+                                           end: wordEnd / 1000,
+                                           text: word))
+                }
+            }
+            lines.append(TimedLine(
+                start: startMs / 1000,
+                text: lineText,
+                end: map["end"]?.doubleValue.map { $0 / 1000 },
+                words: words))
+        }
+        let normalizedLines = normalized(lines)
+        return normalizedLines.isEmpty ? nil : normalizedLines
     }
 
     // MARK: JSON

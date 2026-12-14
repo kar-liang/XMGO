@@ -162,6 +162,28 @@ private struct TimedManuscriptList: View {
         return index
     }
 
+    /// Batch 54: the current line renders its word pieces
+    /// karaoke-style — the word being spoken is bold, the
+    /// rest of the sentence regular, both primary — like
+    /// the official client. Other lines stay secondary.
+    /// Lines without word pieces fall back to plain text.
+    private func lineText(_ line: TimedLine, isCurrent: Bool) -> Text {
+        guard isCurrent, !line.words.isEmpty else {
+            return Text(line.text)
+                .foregroundStyle(isCurrent ? .primary : .secondary)
+                .fontWeight(isCurrent ? .semibold : .regular)
+        }
+        let position = engine.position
+        var result = Text("")
+        for word in line.words {
+            let active = position >= word.start && position < word.end
+            result = result + Text(word.text)
+                .foregroundStyle(.primary)
+                .fontWeight(active ? .bold : .regular)
+        }
+        return result
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -176,11 +198,9 @@ private struct TimedManuscriptList: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 46, alignment: .trailing)
                                     .padding(.top, 3)
-                                Text(line.text)
+                                lineText(line, isCurrent: offset == currentIndex)
                                     .font(.body)
                                     .lineSpacing(3)
-                                    .foregroundStyle(offset == currentIndex ? .primary : .secondary)
-                                    .fontWeight(offset == currentIndex ? .semibold : .regular)
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
                             }

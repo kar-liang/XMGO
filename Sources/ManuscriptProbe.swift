@@ -37,6 +37,18 @@ import CommonCrypto
 struct TimedLine: Equatable {
     let start: Double
     let text: String
+    /// End of the line in seconds when known (AIDoc JSON).
+    var end: Double? = nil
+    /// Word-level pieces for karaoke highlighting (AIDoc JSON
+    /// wordPieces); empty for other formats.
+    var words: [TimedWord] = []
+}
+
+/// One word piece of an AIDoc line (batch 54).
+struct TimedWord: Equatable {
+    let start: Double
+    let end: Double
+    let text: String
 }
 
 /// The recorded outcome of one candidate endpoint.

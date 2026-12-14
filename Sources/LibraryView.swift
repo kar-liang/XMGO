@@ -330,6 +330,7 @@ struct LibraryView: View {
     /// Batch 47: the segment picker hides while scrolling down
     /// (see segmentPickerHeader). Shared by both segment lists.
     @State private var pickerHidden = false
+    @State private var bandHeight: CGFloat = 0
 
     private var store: LibraryStore { services.library }
     private var currentIsEmpty: Bool { store.isEmpty(segment: segment) }
@@ -496,9 +497,15 @@ struct LibraryView: View {
     /// through, and only the picker row itself keeps the .bar
     /// fill (segmentPicker's own background), so the frosted
     /// strip is exactly the picker's height.
+    /// Batch 53 (device, 0.6.15): at rest the always-on 44pt
+    /// band pushed the picker 44pt lower than the pre-batch-47
+    /// layout. The band now grows with the first 44pt of
+    /// scroll (PickerVisibilityTracker drives bandHeight), so
+    /// at rest the picker sits right under the large title
+    /// and full clearance is reached before the header pins.
     private var segmentPickerHeader: some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: 44)
+            Color.clear.frame(height: bandHeight)
             if !pickerHidden {
                 segmentPicker
                     .transition(.opacity)
@@ -537,6 +544,7 @@ struct LibraryView: View {
             // shows again (the scroll tracker would also catch
             // this, but switching must not depend on it).
             pickerHidden = false
+            bandHeight = 0
             Task { await ensureLoaded() }
         }
     }
@@ -593,7 +601,7 @@ struct LibraryView: View {
                 .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
-            .modifier(PickerVisibilityTracker(hidden: $pickerHidden))
+            .modifier(PickerVisibilityTracker(hidden: $pickerHidden, bandHeight: $bandHeight))
             .refreshable { await store.refresh(segment: 0, services: services) }
         default:
             List {
@@ -656,7 +664,7 @@ struct LibraryView: View {
                 .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
-            .modifier(PickerVisibilityTracker(hidden: $pickerHidden))
+            .modifier(PickerVisibilityTracker(hidden: $pickerHidden, bandHeight: $bandHeight))
             .refreshable { await store.refresh(segment: 2, services: services) }
         }
     }
@@ -673,12 +681,19 @@ struct LibraryView: View {
 /// is iOS 26, and it applies to List as a scroll view.
 private struct PickerVisibilityTracker: ViewModifier {
     @Binding var hidden: Bool
+    @Binding var bandHeight: CGFloat
 
     func body(content: Content) -> some View {
         content
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentOffset.y + geometry.contentInsets.top
             } action: { oldValue, newValue in
+                // Batch 53: the 44pt clearance band grows with
+                // the first 44pt of scroll, so at rest the
+                // picker sits right under the large title
+                // (the pre-batch-47 height) and reaches full
+                // clearance before the header pins.
+                bandHeight = min(max(newValue, 0), 44)
                 if newValue < 40 {
                     hidden = false
                 } else if newValue > 80, newValue > oldValue + 2 {
