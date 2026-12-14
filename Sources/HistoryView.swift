@@ -73,18 +73,22 @@ struct HistoryView: View {
                         Task { await ensureLoaded() }
                     }
                 }
-                // Batch 36: same account avatar button, same
-                // top-right slot as 我的 (trailing 16pt, centred
-                // in the 44pt bar row under the status bar) —
-                // plain overlay on the NavigationStack, not a
-                // ToolbarItem, for the batch-23 capsule reason.
-                // This view keeps its own login sheet for the
-                // login guide's 去登录 button.
-                .overlay(alignment: .topTrailing) {
-                    AccountAvatarButton()
-                        .padding(.trailing, 16)
-                        .padding(.top, proxy.safeAreaInsets.top)
-                }
+            }
+            // Batch 36/38: same account avatar button, same
+            // top-right slot as 我的 (trailing 16pt, top =
+            // safe-area top) — plain overlay on the
+            // NavigationStack itself, NOT on its content:
+            // batch 36 first hung it on the content Group,
+            // whose frame starts below the large-title bar,
+            // so the safe-area padding double-counted and
+            // the button landed ~130pt too low, overlapping
+            // the first history row (Yuan's 0.6.4 device
+            // screenshot). This view keeps its own login
+            // sheet for the login guide's 去登录 button.
+            .overlay(alignment: .topTrailing) {
+                AccountAvatarButton()
+                    .padding(.trailing, 16)
+                    .padding(.top, proxy.safeAreaInsets.top)
             }
         }
     }

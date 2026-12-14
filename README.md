@@ -678,14 +678,14 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 - [ ] 保留期：3 天前的日志文件被清理（改系统日期或等 3 天后看）；缓存清理（图片/数据）不删日志。
 - [ ] 深色模式：日志页在深色下文字与背景正常，错误红字可读。
 
-## 第三十四批（原 0.6.3，构建三次均因 runner 容量被取消未出包，2026-12-14 15:56 Yuan 定并入 0.6.4 一起编）：评论页关闭钮深色修复 + 许可证文案重写（Yuan 2026-12-14 14:41，附两张截图；14:48 说「编新版本吧」）
+## 第三十四批（原 0.6.3，构建三次均因 runner 容量被取消未出包；2026-12-14 15:56 Yuan 定并入 0.6.4，16:30 已随 0.6.4-97 交付）：评论页关闭钮深色修复 + 许可证文案重写（Yuan 2026-12-14 14:41，附两张截图；14:48 说「编新版本吧」）
 
 - 评论页右上关闭钮深色下显示不正常：CommentsHeader 的圆形按钮底色写死 Color.white（0.6.0 只改了卡片底色、漏了这个圆盘），深色下白圆盘 + 浅灰 ✕ 几乎看不见。改用语义色 tertiarySystemFill（浅色浅灰、深色深灰），✕ 仍 .secondary；返回 chevron 同一按钮一并受益。全仓 Color.white 只此一处（播放页/专辑页的白字在深色氛围背景上，不动）。
 - 许可证文案太口语（Yuan 原话）：LicenseView 四段重写为正式许可声明口径——衍生关系与 AGPL-3.0-or-later 发布、复制/分发/修改须遵守条款（分发含 IPA 须附源码、保留版权与许可证文本、修改版同许可证、网络服务亦须提供源码）、原项目与重写关系、按现状提供不附担保。链接文案改「GNU Affero 通用公共许可证第 3 版全文」。
 - 顺带补齐仓库 LICENSE：根目录新增 LICENSE（AGPL-3.0 全文，取自 upstream-ref 同一份），LicenseView 链接由上游仓库改回本仓库 swiftui-rewrite 分支。LICENSE 随下一批推送一并上远程。
 - 待真机验证：深色下评论页右上 ✕ 与回复页返回钮清晰可辨；许可证页新文案显示正常、链接打开本仓库 LICENSE。
 
-## 第三十五批（0.6.4 出包，Yuan 2026-12-14 15:56 定与第三十四、三十六批一起编）：检查更新完整版——检测 + App 内下载（Yuan 2026-12-14 14:56 提出、14:57 定完整版）
+## 第三十五批（0.6.4-97 已交付，2026-12-14 16:30 Codemagic 构建）：检查更新完整版——检测 + App 内下载（Yuan 2026-12-14 14:56 提出、14:57 定完整版）
 
 - 边界先说清：iOS 不允许自签 App 静默安装新版，功能做成半自动——App 负责查新版、下载 IPA、弹分享面板交签名工具，最后签名安装仍经 LcSign。Yuan 常年挂节点，GitHub 访问不用操心。
 - 新建 Sources/UpdateChecker.swift：UpdateStore（@MainActor @Observable，XMGOApp 创建注入，模式同 ThemeStore）。查 api.github.com/repos/kar-liang/XMGO/releases/latest，解析 tag（v<版本>-<构建号>）与 Bundle 版本比对；API 被限流（403/429，共享节点出口可能撞 60 次/小时配额）时回退到 github.com/releases/latest 重定向取 tag、按固定模式拼 IPA 直链（少发布时间与大小，其余齐全；回退路线已 curl 实测 302 → tag 页）。启动静默查一次、6 小时节流、失败静默；上次结果落 UserDefaults，冷启动账号行先按旧结果标「有新版」。下载走 URLSessionDownloadDelegate 带进度、可取消，落临时目录 XMGO-<版本>-<构建号>.ipa。日志不记更新事件（0.6.2 日志范围只记播放，不扩）。
@@ -693,7 +693,7 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 - AccountView 关于组在版本与许可证之间加「检查更新」行（arrow.down.circle），右侧状态：检查中…/有新版 X（主题色）/已是最新。
 - 待真机验证：装 0.6.4 后把版本故意看低一档不可行，改法——发 0.6.5 时用 0.6.4 实测全流程：启动后账号行出现「有新版」、进页下载进度正常、分享面板能选 LcSign 打开并签名安装成功、覆盖后账号与数据保留；手动检查在已是最新时显示正确；断网手动检查报错可重试。
 
-## 第三十六批（0.6.4 出包，Yuan 2026-12-14 15:56 定与第三十四、三十五批一起编）：三页统一右上角头像按钮（Yuan 2026-12-14 15:03，附首页/我的截图）
+## 第三十六批（0.6.4-97 已交付，2026-12-14 16:30 Codemagic 构建）：三页统一右上角头像按钮（Yuan 2026-12-14 15:03，附首页/我的截图）
 
 - 要求：首页右上角玻璃胶囊（声波钮 + 28pt 头像）删掉，换成「我的」右上角那种 44pt 头像、位置一致；历史页也加上。
 - 新建 Sources/AccountAvatarButton.swift：共享组件，自带账号/登录两个 sheet 与 refreshProfile 补拉；标签逻辑与原 LibraryView 一致（有头像候选显示 44pt 圆头像 + 主题色 1pt 圈，否则通用人物标签，标签也撑满 44pt 高保证槽位不移）。
@@ -701,3 +701,19 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 - 我的：overlay 定位代码不动，按钮换成共享组件；删 showAccount 与其 sheet、删 accountButtonLabel；loginGuide 的「去登录」保留本页 showLogin。
 - 历史：NavigationStack 外包 GeometryReader + 与我的完全相同的 overlay（trailing 16、top = safeAreaInsets.top），放共享组件；本页 showLogin 保留给 loginGuide。
 - 待真机验证：三页头像位置像素级一致（切换 Tab 时头像不动）；三页点头像都开账号页、未登录开登录页；首页胶囊与声波钮消失、MiniPlayer 点开播放页正常；历史页大标题折叠时头像位置不动。
+
+## 第三十七批（2026-12-14 16:06 Yuan 定）：Codemagic 备用 CI
+
+- 起因：GitHub macOS runner 容量紧张，0.6.3 构建 #97 三次被取消（job 未被 runner 接取）。Yuan 在三方案（换 Intel 池 / 双池竞速 / Codemagic 备用）中选 Codemagic。
+- 已做：仓库根新增 codemagic.yaml（commit e16e1de），手动触发（无 triggering 段，推送不自动跑）；instance mac_mini_m2、Xcode 26.3；步骤与 GitHub workflow 一一对应（XcodeGen、图标解码、未签名构建、PlistBuddy 注入 audio、Payload 打包）。构建号取 GitHub 最新 Release 标签 +1（经 releases/latest 重定向解析，不占 API 限流），与 GitHub 序列连续，更新检查的版本比较不受影响；解析失败则构建直接失败、不发错号包。
+- 发布：Codemagic 环境变量 GITHUB_TOKEN（细粒度 PAT，仅 kar-liang/XMGO 的 Contents 写权限）存在时自动建 Release 并上传 XMGO.ipa，与 GitHub 路线产物一致；未设 token 时只留 Codemagic artifact 人工转交。
+- 已完成（2026-12-14 16:08–16:30）：Codemagic 账号注册成功（GitHub OAuth，kar-liang）、Codemagic CI/CD GitHub App 已安装（All repositories）、XMGO 应用已添加（app id 6b1fa69801af5b05f550e360；应用页分支须选 swiftui-rewrite 才读得到 codemagic.yaml，main 分支无此文件）。首次验证构建（Index 1，构建 6b1fa88abddbd5451f9e4b5c）1m53s 成功，产物即 0.6.4-97（构建号 = GitHub 最新 Release 96 + 1），已解包核验（0.6.4/97、喜马 Lite、com.karliang.xmgo、UIBackgroundModes 含 audio、无 PlugIns，二进制含「检查更新」「用签名工具打开」）并直接发聊天。GitHub 侧 #98 已被容量取消、#99 已取消（避免重复出包）。期间 Codemagic 16:06 起重大故障（应用/构建加载不出），16:19 转 Monitoring 后恢复。
+- 仍待办：Yuan 创建细粒度 PAT 并填入 Codemagic 环境变量 GITHUB_TOKEN（未填时发布步骤跳过、只留 artifact；0.6.4-97 即人工转交，GitHub 上暂无 v0.6.4-97 Release，AltGallery 因此暂未收录 0.6.4，更新检查对 GitHub 最新 v0.6.2-96 显示「已是最新」属正确）。填好后下次 Codemagic 构建自动发 Release，0.6.5 可顺带验更新全流程。免费额度 500 分钟/月 M2，单并发；手动触发，不自动跑。
+
+## 第三十八批（0.6.5）：三页头像位置统一修复（Yuan 2026-12-14 16:38 真机反馈「三个页面三个位置」，附历史/首页截图）
+
+- 根因：第三十六批三页用了两种定位机制。我的：overlay 挂在 NavigationStack 本体上（坐标系=整屏，top=safeTop，正确，0.5.2 起已验）。历史：overlay 挂在 NavigationStack 内部的内容 Group 上，内容区顶边在大标题栏之下，safeTop 内边距被重复计算，头像落低约 130pt、压住历史第一行（截图实证：头像在第一行右侧）。首页：头像在 fixedHeader 的 44pt 流内行里，与 overlay 两页差几 pt。
+- 修法：三页统一为同一机制——overlay 挂 NavigationStack 本体（trailing 16、top=safeAreaInsets.top），与我的逐字相同。历史把 overlay 从内容链挪到 NavigationStack 外；首页 NavigationStack 外包 GeometryReader 并加同一 overlay，fixedHeader 的头像行改为空 44pt 占位行（标题位置不变）。我的未动（它是基准）。
+- 附带行为（与我的现状一致）：overlay 在 NavigationStack 层，推入专辑页时头像仍浮在右上；我的自 0.5.2 起即如此，Yuan 未提出异议，先保持三页一致，若介意再收窄。
+- 待真机验证：三页切换时头像像素级不动；历史页头像回到标题行右上、不再压第一行；三页点头像开账号页正常；专辑页右上头像浮现是否可接受。
+- 出包：Codemagic 构建号取 GitHub 最新 Release+1，0.6.4-97 未发 GitHub Release，故本版 Codemagic 构建号仍为 97（0.6.5-97，版本号不同不影响更新比较）；GitHub 侧本次推送的运行若成功将发 v0.6.5-100，可用已装的 0.6.4 实测更新全流程。
