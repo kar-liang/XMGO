@@ -1,4 +1,5 @@
 import SwiftUI
+import CommonCrypto
 
 // MARK: - Manuscript probe (batch 43, round 2 in batch 44)
 //
@@ -91,6 +92,11 @@ final class ManuscriptProbeRunner {
         /// Fetch playAIDocUrl via baseInfo, download the AI
         /// manuscript txt and parse it (candidate s).
         var aiDoc: Bool = false
+        // Batch 50 extension.
+        /// Download the AIDoc txt, hex-decode it and try a
+        /// battery of key derivations from the signed URL's
+        /// own parameters (candidate t).
+        var aiDocDecrypt: Bool = false
     }
 
     func run(track: Track, services: AppServices) async {
@@ -287,6 +293,22 @@ final class ManuscriptProbeRunner {
                       account: true, signed: true, form: false,
                       note: "baseInfo 取 playAIDocUrl 后下载 txt 并解析（生产同路）",
                       aiDoc: true),
+            // Batch 50: the downloaded txt is hex-encoded
+            // ciphertext (device report 21:37, 0.6.12). The
+            // known XmlyCrypto keys do not open it, so the key
+            // likely derives from the signed URL's parameters
+            // (buy_key / token / sign). This candidate tries
+            // derivations x modes in-app, where the real
+            // parameter values exist, and reports only the
+            // winning derivation's name and the plaintext head
+            // — never the parameter values themselves.
+            Candidate(name: "t AI 文稿解密尝试", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "playAIDocUrl → txt → 解密电池",
+                      query: [], data: nil,
+                      account: true, signed: true, form: false,
+                      note: "用签名参数派生密钥逐个试解密，只报派生方式与明文头",
+                      aiDocDecrypt: true),
         ]
     }
 
@@ -310,6 +332,11 @@ final class ManuscriptProbeRunner {
                 timedLines: [])
         }
         do {
+            if candidate.aiDocDecrypt {
+                return try await executeAIDocDecrypt(candidate, trackId: trackId,
+                                                     client: client,
+                                                     description: description)
+            }
             if candidate.aiDoc {
                 return try await executeAIDoc(candidate, trackId: trackId,
                                               client: client,
@@ -414,6 +441,246 @@ final class ManuscriptProbeRunner {
             headText: AppLog.scrubURLs(in: String(download.text.prefix(300))),
             rawHead: AppLog.scrubURLs(in: content.rawHead),
             timedLines: content.timed ? content.lines : [])
+    }
+
+    /// Batch 50, candidate t: the AIDoc txt is hex-encoded
+    /// ciphertext. Tries key derivations from the signed
+    /// URL's own parameters (the only key material the
+    /// official client could use besides a hardcoded key)
+    /// across AES/DES/3DES/RC4/XOR, scoring each attempt by
+    /// how text-like the decrypted head is. Reports the best
+    /// derivation by name only — parameter values never
+    /// leave the device.
+    private static func executeAIDocDecrypt(_ candidate: Candidate, trackId: String,
+                                            client: XmlyClient,
+                                            description: String) async throws -> ProbeResult {
+        guard let url = try await client.aiDocURL(trackId: trackId) else {
+            return ProbeResult(
+                name: candidate.name,
+                requestDescription: description,
+                statusText: "无 playAIDocUrl",
+                byteCount: 0,
+                summary: "baseInfo 的 trackInfo 里没有 playAIDocUrl",
+                keysText: "", headText: "", rawHead: "", timedLines: [])
+        }
+        let download = try await ManuscriptService.downloadText(from: url)
+        let hex = download.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let cipher = hexDecode(hex), cipher.count >= 64 else {
+            return ProbeResult(
+                name: candidate.name,
+                requestDescription: description,
+                statusText: "HTTP \(download.status)",
+                byteCount: download.text.utf8.count,
+                summary: "txt 不是 hex 密文（长度 \(hex.count)），无需解密电池",
+                keysText: "", headText: "", rawHead: "", timedLines: [])
+        }
+        let params = Dictionary(uniqueKeysWithValues:
+            (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .compactMap { item in item.value.map { (item.name, $0) } })
+        let keys = keyCandidates(params: params, trackId: trackId, url: url)
+        let sample = Array(cipher.prefix(1024))
+        var best: (name: String, score: Double, plain: [UInt8])?
+        for (keyName, key) in keys {
+            for attempt in decryptAttempts(sample: sample, key: key) {
+                let score = textScore(attempt.plain)
+                if best == nil || score > best!.score {
+                    best = ("\(keyName) + \(attempt.mode)", score, attempt.plain)
+                }
+            }
+        }
+        guard let winner = best else {
+            return ProbeResult(
+                name: candidate.name,
+                requestDescription: description,
+                statusText: "HTTP \(download.status)",
+                byteCount: cipher.count,
+                summary: "解密电池无可用候选（参数：\(params.keys.sorted().joined(separator: ","))）",
+                keysText: "", headText: "", rawHead: "", timedLines: [])
+        }
+        let head = String(decoding: winner.plain.prefix(600), as: UTF8.self)
+        var summary = "最佳：\(winner.name)，文本分 \(String(format: "%.2f", winner.score))"
+        var timed: [TimedLine] = []
+        if winner.score > 0.9 {
+            // Re-run the winning attempt on the full file and
+            // feed the production parser.
+            if let full = fullDecrypt(cipher: cipher, winnerName: winner.name,
+                                      keys: keys),
+               let text = String(bytes: full, encoding: .utf8) {
+                let content = ManuscriptService.parse(text)
+                summary += "；全量解密解析：\(content.lines.count) 行，timed=\(content.timed)"
+                if content.timed { timed = content.lines }
+            }
+        }
+        return ProbeResult(
+            name: candidate.name,
+            requestDescription: description,
+            statusText: "HTTP \(download.status)",
+            byteCount: cipher.count,
+            summary: summary,
+            keysText: "参数名：\(params.keys.sorted().joined(separator: ","))",
+            headText: AppLog.scrubURLs(in: String(head.prefix(300))),
+            rawHead: AppLog.scrubURLs(in: head),
+            timedLines: timed)
+    }
+
+    private static func keyCandidates(params: [String: String], trackId: String,
+                                      url: URL) -> [(String, [UInt8])] {
+        var out: [(String, [UInt8])] = []
+        func add(_ name: String, _ bytes: [UInt8]) {
+            if !bytes.isEmpty { out.append((name, bytes)) }
+        }
+        for param in ["buy_key", "token", "sign", "timestamp", "duration"] {
+            guard let value = params[param], !value.isEmpty else { continue }
+            add("md5(\(param))", md5(Array(value.utf8)))
+            add("md5hex16(\(param))", Array(md5Hex(value).prefix(16).utf8))
+            add("\(param)原文前16", Array(value.utf8.prefix(16)))
+            if let decoded = hexDecode(value), decoded.count >= 16 {
+                add("hex(\(param))前16", Array(decoded.prefix(16)))
+            }
+            add("\(param)原文(RC4/XOR)", Array(value.utf8))
+        }
+        if let buy = params["buy_key"] {
+            add("md5(buy_key+trackId)", md5(Array((buy + trackId).utf8)))
+            add("md5(trackId+buy_key)", md5(Array((trackId + buy).utf8)))
+        }
+        if let token = params["token"] {
+            add("md5(token+trackId)", md5(Array((token + trackId).utf8)))
+            add("md5(trackId+token)", md5(Array((trackId + token).utf8)))
+        }
+        if let sign = params["sign"] {
+            add("md5(sign+trackId)", md5(Array((sign + trackId).utf8)))
+        }
+        if let buy = params["buy_key"], let token = params["token"] {
+            add("md5(buy_key+token)", md5(Array((buy + token).utf8)))
+            add("md5(token+buy_key)", md5(Array((token + buy).utf8)))
+        }
+        add("md5(文件名)", md5(Array(url.lastPathComponent.utf8)))
+        add("md5(路径)", md5(Array(url.path.utf8)))
+        add("md5(trackId)", md5(Array(trackId.utf8)))
+        return out
+    }
+
+    private static func decryptAttempts(sample: [UInt8], key: [UInt8])
+        -> [(mode: String, plain: [UInt8])] {
+        var out: [(String, [UInt8])] = []
+        if key.count == 16 || key.count == 24 || key.count == 32 {
+            if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmAES),
+                               options: CCOptions(kCCOptionECBMode), key: key,
+                               iv: [UInt8](repeating: 0, count: 16)) {
+                out.append(("AES-ECB", p))
+            }
+            if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmAES),
+                               options: 0, key: key, iv: [UInt8](repeating: 0, count: 16)) {
+                out.append(("AES-CBC/IV0", p))
+            }
+            if key.count == 16,
+               let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmAES),
+                               options: 0, key: key, iv: key) {
+                out.append(("AES-CBC/IV=key", p))
+            }
+            if sample.count > 16,
+               let p = ccCrypt(Array(sample.dropFirst(16)),
+                               algorithm: CCAlgorithm(kCCAlgorithmAES),
+                               options: 0, key: key, iv: Array(sample.prefix(16))) {
+                out.append(("AES-CBC/IV=首块", p))
+            }
+        }
+        if key.count >= 8 {
+            if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmDES),
+                               options: CCOptions(kCCOptionECBMode),
+                               key: Array(key.prefix(8)),
+                               iv: [UInt8](repeating: 0, count: 8)) {
+                out.append(("DES-ECB", p))
+            }
+            let key24 = Array((key + key).prefix(24))
+            if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithm3DES),
+                               options: CCOptions(kCCOptionECBMode), key: key24,
+                               iv: [UInt8](repeating: 0, count: 8)) {
+                out.append(("3DES-ECB", p))
+            }
+        }
+        if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmRC4),
+                           options: 0, key: key,
+                           iv: [UInt8](repeating: 0, count: 16)) {
+            out.append(("RC4", p))
+        }
+        if !key.isEmpty {
+            let xored = sample.enumerated().map { $0.element ^ key[$0.offset % key.count] }
+            out.append(("XOR", xored))
+        }
+        return out
+    }
+
+    private static func fullDecrypt(cipher: [UInt8], winnerName: String,
+                                    keys: [(String, [UInt8])]) -> [UInt8]? {
+        for (keyName, key) in keys {
+            for attempt in decryptAttempts(sample: cipher, key: key)
+            where "\(keyName) + \(attempt.mode)" == winnerName {
+                return stripPKCS7(attempt.plain)
+            }
+        }
+        return nil
+    }
+
+    private static func stripPKCS7(_ bytes: [UInt8]) -> [UInt8] {
+        guard let last = bytes.last, last >= 1, last <= 16,
+              bytes.count >= Int(last) else { return bytes }
+        let pad = Int(last)
+        if bytes.suffix(pad).allSatisfy({ $0 == last }) {
+            return Array(bytes.dropLast(pad))
+        }
+        return bytes
+    }
+
+    /// 0...1: how much the bytes look like UTF-8 manuscript
+    /// text (JSON punctuation, ASCII, CJK) versus binary noise.
+    private static func textScore(_ bytes: [UInt8]) -> Double {
+        guard !bytes.isEmpty else { return 0 }
+        if bytes.count >= 2, bytes[0] == 0x1f, bytes[1] == 0x8b { return 1 }
+        let sample = Array(bytes.prefix(512))
+        let decoded = String(decoding: sample, as: UTF8.self)
+        let replacements = decoded.unicodeScalars.filter { $0.value == 0xFFFD }.count
+        let total = max(decoded.unicodeScalars.count, 1)
+        let control = sample.filter { $0 < 0x20 && $0 != 0x0A && $0 != 0x0D && $0 != 0x09 }.count
+        var score = 1 - Double(replacements) / Double(total) - Double(control) / Double(sample.count)
+        if decoded.contains("{") || decoded.contains("[") { score += 0.05 }
+        return min(max(score, 0), 1)
+    }
+
+    private static func ccCrypt(_ data: [UInt8], algorithm: CCAlgorithm,
+                                options: CCOptions, key: [UInt8],
+                                iv: [UInt8]) -> [UInt8]? {
+        var out = [UInt8](repeating: 0, count: data.count + 32)
+        var moved = 0
+        let status = CCCrypt(CCOperation(kCCDecrypt), algorithm, options,
+                             key, key.count, iv, data, data.count,
+                             &out, out.count, &moved)
+        guard status == kCCSuccess else { return nil }
+        return Array(out.prefix(moved))
+    }
+
+    private static func md5(_ bytes: [UInt8]) -> [UInt8] {
+        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
+        _ = CC_MD5(bytes, CC_LONG(bytes.count), &digest)
+        return digest
+    }
+
+    private static func md5Hex(_ string: String) -> String {
+        md5(Array(string.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func hexDecode(_ hex: String) -> [UInt8]? {
+        let chars = Array(hex)
+        guard chars.count % 2 == 0 else { return nil }
+        var out: [UInt8] = []
+        out.reserveCapacity(chars.count / 2)
+        var i = 0
+        while i < chars.count {
+            guard let byte = UInt8(String(chars[i...i + 1]), radix: 16) else { return nil }
+            out.append(byte)
+            i += 2
+        }
+        return out
     }
 
     /// Plain-text report for sharing: one section per candidate,

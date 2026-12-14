@@ -44,9 +44,29 @@ enum ManuscriptService {
             return nil
         }
         let download = try await downloadText(from: url)
+        // Batch 50: on device (0.6.12) the txt turned out to be
+        // hex-encoded ciphertext, not readable text. Until the
+        // decryption is identified (probe candidate t), say so
+        // plainly instead of rendering a wall of hex.
+        if looksLikeHexCiphertext(download.text) {
+            throw ManuscriptServiceError.downloadFailed(
+                "文稿文件已加密，暂时无法解析")
+        }
         let content = parse(download.text)
         cache[trackId] = content
         return content
+    }
+
+    /// True when the text is one long hex string (the AIDoc
+    /// ciphertext shape seen on device), as opposed to any
+    /// readable manuscript format.
+    static func looksLikeHexCiphertext(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 1000 else { return false }
+        let hexCount = trimmed.reduce(0) { count, ch in
+            count + (ch.isHexDigit ? 1 : 0)
+        }
+        return Double(hexCount) / Double(trimmed.count) > 0.95
     }
 
     /// Plain CDN download: no Ximalaya cookies or signing
