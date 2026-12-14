@@ -306,6 +306,9 @@ final class XmlyClient {
                 "/revision/rank/v3/element",
                 // Phase 2 (XmlyComments replies + XmlyAnchor public reads).
                 "/revision/track/simple",
+                // Batch 44 (manuscript probe round 2): web-origin
+                // subtitle candidate, probed raw only.
+                "/revision/track/subtitle",
                 "/revision/comment/queryReplies",
                 "/revision/user/basic",
                 "/revision/user/pub",
@@ -336,7 +339,12 @@ final class XmlyClient {
             // endpoints, probed raw only — no production caller.
             "/mobile/track/subtitle",
             "/mobile/v1/track/v2/subtitle",
-            "/mobile/v1/track/subtitle"].contains(path) { return true }
+            "/mobile/v1/track/subtitle",
+            // Batch 44 (manuscript probe round 2): more raw-only
+            // candidates — play info and manuscript spellings.
+            "/mobile/v1/track/play",
+            "/mobile/track/manuscript",
+            "/mobile/v1/track/manuscript"].contains(path) { return true }
         if isPlaypage(method, origin, path) || isAlbumOverview(method, origin, path)
             || isUserHomePage(method, origin, path) {
             return true
@@ -348,7 +356,10 @@ final class XmlyClient {
             || isStampedGet(path, pattern: #"^/comment-mobile/v1/track/comment/[0-9]+$"#)
             || isStampedGet(path, pattern: #"^/album-comment-mobile/album/comment/list/query/[0-9]+$"#)
             || isStampedGet(path, pattern: #"^/album-comment-mobile/ipad/album/comment/reply/list/query/[0-9]+$"#)
-            || isStampedGet(path, pattern: #"^/mobile-user/v3/artist/(?:homepage|album)/ts-[0-9]+$"#) {
+            || isStampedGet(path, pattern: #"^/mobile-user/v3/artist/(?:homepage|album)/ts-[0-9]+$"#)
+            // Batch 44 (manuscript probe round 2): path-style
+            // subtitle candidate /mobile/track/subtitle/<trackId>.
+            || isStampedGet(path, pattern: #"^/mobile/track/subtitle/[1-9][0-9]{0,18}$"#) {
             return true
         }
         return path.range(of: #"^/mobile/track/[1-9][0-9]{0,18}$"#,
@@ -377,7 +388,9 @@ final class XmlyClient {
                 // track/simple manuscript fields with and without the
                 // account cookie, so this one web path may carry it
                 // (attempt already adds Origin/Referer for it).
-                && path != "/revision/track/simple") {
+                // Batch 44 adds the web subtitle candidate the same way.
+                && !["/revision/track/simple",
+                     "/revision/track/subtitle"].contains(path)) {
             // Upstream additionally rejects account-carrying requests to the
             // web/pc/hotwords origins outside the account endpoints; in this
             // port the web/pc endpoints are always called with
@@ -398,10 +411,17 @@ final class XmlyClient {
                  // Batch 43 (manuscript probe): the official app's
                  // subtitle fetch is believed signed; the probe tries
                  // the candidate subtitle paths with x-tk attached.
+                 // Batch 44 extends the signed set to the round-2
+                 // candidates (path-style subtitle, play, manuscript).
                  || (origin == Self.mobile
                      && ["/mobile/track/subtitle",
                          "/mobile/v1/track/v2/subtitle",
-                         "/mobile/v1/track/subtitle"].contains(path))) {
+                         "/mobile/v1/track/subtitle",
+                         "/mobile/v1/track/play",
+                         "/mobile/track/manuscript",
+                         "/mobile/v1/track/manuscript"].contains(path))
+                 || (origin == Self.mobile
+                     && Self.isStampedGet(path, pattern: #"^/mobile/track/subtitle/[1-9][0-9]{0,18}$"#))) {
             throw XmlyException(code: "invalid_endpoint",
                                 message: "签名请求地址不受支持", definitive: true)
         }
@@ -479,7 +499,7 @@ final class XmlyClient {
     private func makeURLRequest(method: String, origin: String, path: String,
                                 query: [(String, String)], data: [String: JSONValue]?,
                                 authenticated: Bool, signed: Bool,
-                                form: Bool) throws -> URLRequest {
+                                form: Bool, userAgent: String? = nil) throws -> URLRequest {
         guard var components = URLComponents(string: origin + path) else {
             throw XmlyException(code: "invalid_endpoint",
                                 message: "请求地址不受支持", definitive: true)
@@ -503,6 +523,13 @@ final class XmlyClient {
         }
         if Self.isAlbumOverview(method, origin, path) {
             request.setValue("ting_3.4.10.3(Android,30)", forHTTPHeaderField: "User-Agent")
+        }
+        // Batch 44 (manuscript probe round 2): an explicit UA
+        // override wins over the session default and the endpoint
+        // UAs above, so the probe can rule out UA-based rejection.
+        // Only probeRawRequest passes one; production calls keep nil.
+        if let userAgent {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
         if authenticated, let credentials {
             request.setValue(credentials.cookie, forHTTPHeaderField: "Cookie")
@@ -548,7 +575,8 @@ final class XmlyClient {
     func probeRawRequest(method rawMethod: String, origin: String, path: String,
                          query: [(String, String)] = [], data: [String: JSONValue]? = nil,
                          account: Bool = true, signed: Bool = false,
-                         form: Bool = false) async throws -> (status: Int, body: String) {
+                         form: Bool = false,
+                         userAgent: String? = nil) async throws -> (status: Int, body: String) {
         if closed {
             throw XmlyException(code: "client_closed", message: "连接已关闭",
                                 definitive: true)
@@ -567,13 +595,40 @@ final class XmlyClient {
         let request = try makeURLRequest(method: method, origin: origin, path: path,
                                          query: query, data: data,
                                          authenticated: authenticated,
-                                         signed: signed, form: form)
+                                         signed: signed, form: form,
+                                         userAgent: userAgent)
         let (bytes, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw XmlyException(code: "network", message: "请求失败或超时")
         }
         let capped = bytes.prefix(64 * 1024)
         return (http.statusCode, String(decoding: capped, as: UTF8.self))
+    }
+
+    /// Batch 44 (manuscript probe round 2): the signed, encrypted
+    /// baseInfo exchange exactly as `trackInfo` performs it — same
+    /// params JSON, same `encryptJSON` body, same signing — but the
+    /// decrypted payload comes back as raw text for the probe's
+    /// field scan instead of being folded into a Track. If the
+    /// response carries no decryptable `data`, the raw body is
+    /// returned so the probe still records what the server said.
+    /// The payload may contain play URLs; callers must scrub before
+    /// display or export (the probe does, via AppLog.scrubURLs).
+    func probeBaseInfoDump(trackId: String) async throws -> (status: Int, body: String) {
+        let paramsJSON = "{\"device\":\"android\",\"trackId\":\"\(trackId)\"}"
+        let (status, body) = try await probeRawRequest(
+            method: "POST", origin: Self.mobile,
+            path: "/fmobile-track/fmobile/track/v2/baseInfo",
+            data: ["data": .string(try XmlyCrypto.encryptJSON(paramsJSON, key: XmlyCrypto.playKey))],
+            signed: true)
+        guard status == 200,
+              let decoded = try? JSONDecoder().decode(JSONValue.self, from: Data(body.utf8)),
+              let encrypted = xmlyMap(decoded)["data"]?.stringValue,
+              let plain = try? XmlyCrypto.decrypt(encrypted, key: XmlyCrypto.playKey)
+        else {
+            return (status, body)
+        }
+        return (status, plain)
     }
 
     private func attempt(method: String, origin: String, path: String,

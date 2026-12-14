@@ -420,34 +420,50 @@ struct LibraryView: View {
         }
     }
 
-    /// Batch 42: the segment picker floats in a top safe-area
-    /// inset instead of sitting in a VStack above the list. With
-    /// the VStack the List scrolled in its own box below the
-    /// picker, so the navigation bar never saw the scroll: the
-    /// large title stayed large and the bar never turned to
-    /// frosted glass, unlike 首页 / 历史 where the list is the
-    /// page scroll. As an inset the List becomes the page scroll
-    /// again — the title collapses and the bar frosts on scroll,
-    /// matching the other two pages — while the picker stays
-    /// pinned and visible, with list content scrolling under its
-    /// material. The inset wraps the loading / error states too,
-    /// so switching segments does not jump.
+    /// Batch 45: the segment picker is the List's section header
+    /// (plain style pins section headers). Batch 42 floated it in
+    /// a top safe-area inset, which fixed the scroll/frost
+    /// behaviour but cost the large title: on device the 我的
+    /// page at rest showed no large title at all — the picker sat
+    /// directly under the status bar and the bar was frosted from
+    /// the start, because the inset shrinks the scroll view's top
+    /// safe area so the navigation bar treats the page as already
+    /// scrolled. As a section header the picker lives inside the
+    /// scroll content: at rest the large title shows with the
+    /// picker under it; scrolling collapses the title, frosts
+    /// the bar and pins the picker — the same behaviour as
+    /// 历史. The loading / error states keep the picker visible
+    /// in a plain VStack (no scroll there, so the large title
+    /// shows and nothing jumps on segment switch).
     private var content: some View {
         Group {
             if store.isLoading && currentIsEmpty {
-                ProgressView("加载中…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    segmentPicker
+                    ProgressView("加载中…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else if let errorText = store.errorText, currentIsEmpty {
-                ErrorRetryView(message: errorText) {
-                    Task { await store.refresh(segment: segment, services: services) }
+                VStack(spacing: 0) {
+                    segmentPicker
+                    ErrorRetryView(message: errorText) {
+                        Task { await store.refresh(segment: segment, services: services) }
+                    }
                 }
             } else {
                 segmentList
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            segmentPicker
-        }
+    }
+
+    /// Batch 45: the picker as a plain-list section header. The
+    /// default header insets are zeroed so the .bar strip spans
+    /// the full width edge to edge, and textCase is cleared so
+    /// no header styling leaks into the picker row.
+    private var segmentPickerHeader: some View {
+        segmentPicker
+            .textCase(nil)
+            .listRowInsets(EdgeInsets())
     }
 
     private var segmentPicker: some View {
@@ -476,6 +492,7 @@ struct LibraryView: View {
         switch segment {
         case 0:
             List {
+                Section {
                 if store.subItems.isEmpty {
                     ContentUnavailableView("暂无订阅", systemImage: "bookmark",
                                            description: Text("订阅的专辑更新会显示在这里。"))
@@ -514,11 +531,15 @@ struct LibraryView: View {
                         PagingFooterView(isLoading: store.isPaging, hasMore: store.subHasMore)
                     }
                 }
+                } header: {
+                    segmentPickerHeader
+                }
             }
             .listStyle(.plain)
             .refreshable { await store.refresh(segment: 0, services: services) }
         default:
             List {
+                Section {
                 if store.followingProfiles.isEmpty {
                     ContentUnavailableView(
                         "暂无关注", systemImage: "person.2",
@@ -568,6 +589,9 @@ struct LibraryView: View {
                         PagingFooterView(isLoading: store.isPaging,
                                          hasMore: store.followingHasMore)
                     }
+                }
+                } header: {
+                    segmentPickerHeader
                 }
             }
             .listStyle(.plain)

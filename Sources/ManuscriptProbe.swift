@@ -1,6 +1,15 @@
 import SwiftUI
 
-// MARK: - Manuscript probe (batch 43)
+// MARK: - Manuscript probe (batch 43, round 2 in batch 44)
+//
+// Round 1 on device (logged in): track/simple's draft stayed
+// empty with no lyric field, POST /mobile/track/subtitle answered
+// Tomcat 405 (path exists, POST unsupported), the full-query GET
+// answered 400 signed and unsigned alike, the v1/v2 subtitle
+// paths 404'd, and /mobile/track/<id> carried no manuscript.
+// Round 2 (candidates i–r) varies the parameter shape, dumps the
+// decrypted baseInfo play payload for a full field scan, tries
+// the play/manuscript spellings, an iOS UA, and a uid parameter.
 //
 // The official client's synced AI manuscript （逐句高亮文稿） comes
 // from an endpoint no third-party client has published yet.
@@ -59,6 +68,18 @@ final class ManuscriptProbeRunner {
         let signed: Bool
         let form: Bool
         let note: String
+        // Batch 44 (round 2) extensions, defaulted so the round-1
+        // candidates above stay as written.
+        /// Explicit User-Agent override (candidate q).
+        var userAgent: String? = nil
+        /// Append the recursive manuscript-key scan (candidates l/m).
+        var deepScan: Bool = false
+        /// Run the encrypted baseInfo exchange instead of a plain
+        /// raw request (candidate l).
+        var baseInfoDump: Bool = false
+        /// When set, the candidate is not sent; the reason is
+        /// recorded as its result (candidate r without a uid).
+        var skipReason: String? = nil
     }
 
     func run(track: Track, services: AppServices) async {
@@ -87,9 +108,11 @@ final class ManuscriptProbeRunner {
             return
         }
         let candidates = Self.candidates(trackId: track.number,
-                                         albumId: track.albumId)
+                                         albumId: track.albumId,
+                                         uid: services.accountStore.credentials?.uid ?? "")
         for candidate in candidates {
-            let result = await Self.execute(candidate, client: client)
+            let result = await Self.execute(candidate, trackId: track.number,
+                                            client: client)
             results.append(result)
             if timedLines.isEmpty && !result.timedLines.isEmpty {
                 timedLines = result.timedLines
@@ -100,7 +123,8 @@ final class ManuscriptProbeRunner {
         finished = true
     }
 
-    private static func candidates(trackId: String, albumId: String) -> [Candidate] {
+    private static func candidates(trackId: String, albumId: String,
+                                   uid: String) -> [Candidate] {
         let subtitleQuery: [(String, String)] = [
             ("trackId", trackId),
             ("albumId", albumId),
@@ -166,23 +190,130 @@ final class ManuscriptProbeRunner {
                       query: [("device", "android")], data: nil,
                       account: false, signed: false, form: false,
                       note: "匿名 _info 同路，找新字段"),
+            // Batch 44 (round 2): round 1 on device found the
+            // subtitle path exists but rejects POST (405) and the
+            // full-query GET (400), and track/simple's draft stays
+            // empty even logged in. Round 2 varies the parameter
+            // shape, dumps the encrypted play-info payload, and
+            // tries the remaining spellings.
+            Candidate(name: "i 字幕 GET 仅 trackId（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/track/subtitle",
+                      query: [("trackId", trackId)], data: nil,
+                      account: true, signed: true, form: false,
+                      note: "只带 trackId，排除多余参数致 400"),
+            Candidate(name: "j 字幕 GET 路径式（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/track/subtitle/\(trackId)",
+                      query: [], data: nil,
+                      account: true, signed: true, form: false,
+                      note: "trackId 在路径里"),
+            Candidate(name: "k 字幕 GET device=ios（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/track/subtitle",
+                      query: [("trackId", trackId), ("device", "ios")],
+                      data: nil,
+                      account: true, signed: true, form: false,
+                      note: "device 换 ios"),
+            Candidate(name: "l 播放信息转储（baseInfo）", method: "POST",
+                      origin: XmlyClient.mobile,
+                      path: "/fmobile-track/fmobile/track/v2/baseInfo",
+                      query: [], data: nil,
+                      account: true, signed: true, form: false,
+                      note: "加密播放信息全字段扫描，看有无文稿字段",
+                      deepScan: true, baseInfoDump: true),
+            Candidate(name: "m 播放信息 v1（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/v1/track/play",
+                      query: [("trackId", trackId), ("device", "android")],
+                      data: nil,
+                      account: true, signed: true, form: false,
+                      note: "v1 播放接口，全字段扫描",
+                      deepScan: true),
+            Candidate(name: "n 网页字幕（登录）", method: "GET",
+                      origin: XmlyClient.searchOrigin,
+                      path: "/revision/track/subtitle",
+                      query: [("trackId", trackId)], data: nil,
+                      account: true, signed: false, form: false,
+                      note: "网页源字幕路径，带登录 Cookie"),
+            Candidate(name: "o 文稿 GET（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/track/manuscript",
+                      query: [("trackId", trackId)], data: nil,
+                      account: true, signed: true, form: false,
+                      note: "manuscript 拼法"),
+            Candidate(name: "p 文稿 v1 GET（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/v1/track/manuscript",
+                      query: [("trackId", trackId)], data: nil,
+                      account: true, signed: true, form: false,
+                      note: "v1 manuscript 拼法"),
+            Candidate(name: "q 字幕 GET iOS UA（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/track/subtitle",
+                      query: subtitleQuery, data: nil,
+                      account: true, signed: true, form: false,
+                      note: "同 d 参数，UA 换 iOS 官方风格，排除按 UA 拒绝",
+                      userAgent: "ting_9.5.1 (iPhone; iOS 26.0; Scale/3.00)"),
+            Candidate(name: "r 字幕 GET 带 uid（签名）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/mobile/track/subtitle",
+                      query: [("trackId", trackId), ("albumId", albumId),
+                              ("uid", uid), ("device", "android")],
+                      data: nil,
+                      account: true, signed: true, form: false,
+                      note: "参数里带当前账号 uid",
+                      skipReason: uid.isEmpty ? "取不到当前账号 uid，未发送" : nil),
         ]
     }
 
-    private static func execute(_ candidate: Candidate,
+    private static func execute(_ candidate: Candidate, trackId: String,
                                 client: XmlyClient) async -> ProbeResult {
         let queryText = candidate.query
             .map { "\($0.0)=\($0.1)" }.joined(separator: "&")
         var description = "\(candidate.method) \(candidate.path)"
         if !queryText.isEmpty { description += "?\(queryText)" }
         description += "（\(candidate.note)）"
+        if let skipReason = candidate.skipReason {
+            return ProbeResult(
+                name: candidate.name,
+                requestDescription: description,
+                statusText: "跳过",
+                byteCount: 0,
+                summary: skipReason,
+                keysText: "",
+                headText: "",
+                rawHead: "",
+                timedLines: [])
+        }
         do {
-            let (status, body) = try await client.probeRawRequest(
-                method: candidate.method, origin: candidate.origin,
-                path: candidate.path, query: candidate.query,
-                data: candidate.data, account: candidate.account,
-                signed: candidate.signed, form: candidate.form)
-            let parsed = ManuscriptProbeParsing.parse(body: body)
+            let status: Int
+            let body: String
+            if candidate.baseInfoDump {
+                // Batch 44: the encrypted baseInfo exchange, decrypted
+                // back to raw text by the client (same construction
+                // as trackInfo — see probeBaseInfoDump).
+                let dump = try await client.probeBaseInfoDump(trackId: trackId)
+                status = dump.status
+                body = dump.body
+            } else {
+                let raw = try await client.probeRawRequest(
+                    method: candidate.method, origin: candidate.origin,
+                    path: candidate.path, query: candidate.query,
+                    data: candidate.data, account: candidate.account,
+                    signed: candidate.signed, form: candidate.form,
+                    userAgent: candidate.userAgent)
+                status = raw.status
+                body = raw.body
+            }
+            var parsed = ManuscriptProbeParsing.parse(body: body)
+            if candidate.deepScan {
+                let scan = ManuscriptProbeParsing.deepScan(body: body)
+                if !scan.isEmpty {
+                    parsed.keysText = parsed.keysText.isEmpty
+                        ? scan : parsed.keysText + " | 扫描：" + scan
+                }
+            }
             return ProbeResult(
                 name: candidate.name,
                 requestDescription: description,
@@ -324,6 +455,74 @@ enum ManuscriptProbeParsing {
         return Parsed(summary: summaryParts.joined(separator: "；"),
                       keysText: keysParts.joined(separator: " | "),
                       timedLines: timed)
+    }
+
+    /// Batch 44: recursive key scan for the play-info dumps
+    /// (candidates l/m). Walks the whole payload and lists every
+    /// field whose key mentions subtitle / lyric / draft / caption /
+    /// text / manuscript, with its JSON path, type and — for
+    /// strings — length plus a short preview. URL values are
+    /// redacted to host + path (play URLs in these payloads carry
+    /// signatures); other previews go through scrubURLs as well.
+    /// Returns "" when nothing matches.
+    static func deepScan(body: String) -> String {
+        guard let decoded = try? JSONDecoder().decode(JSONValue.self,
+                                                      from: Data(body.utf8))
+        else { return "深扫：响应不是 JSON" }
+        var hits: [String] = []
+        scanKeys(decoded, path: "", depth: 0, into: &hits)
+        if hits.isEmpty { return "深扫：无文稿相关键名" }
+        return "深扫命中 \(hits.count) 处：" + hits.joined(separator: "；")
+    }
+
+    private static let scanNeedles = [
+        "subtitle", "lyric", "draft", "caption", "text", "manuscript",
+    ]
+
+    private static func scanKeys(_ value: JSONValue, path: String,
+                                 depth: Int, into out: inout [String]) {
+        if depth > 8 || out.count >= 40 { return }
+        switch value {
+        case .object(let map):
+            for key in map.keys.sorted() {
+                guard let child = map[key] else { continue }
+                let childPath = path.isEmpty ? key : "\(path).\(key)"
+                if scanNeedles.contains(where: { key.lowercased().contains($0) }) {
+                    out.append("\(childPath) \(typeText(child))")
+                }
+                scanKeys(child, path: childPath, depth: depth + 1, into: &out)
+            }
+        case .array(let list):
+            for (offset, child) in list.prefix(30).enumerated() {
+                scanKeys(child, path: "\(path)[\(offset)]",
+                         depth: depth + 1, into: &out)
+            }
+        case .null, .bool, .number, .string:
+            return
+        }
+    }
+
+    private static func typeText(_ value: JSONValue) -> String {
+        switch value {
+        case .null:
+            return "null"
+        case .bool(let flag):
+            return "bool \(flag)"
+        case .number(let number):
+            return "number \(number)"
+        case .string(let text):
+            if text.hasPrefix("http"), let url = URL(string: text) {
+                return "string 长度 \(text.count)，URL \(AppLog.redactURL(url))"
+            }
+            let preview = AppLog.scrubURLs(
+                in: String(text.prefix(60)))
+                .replacingOccurrences(of: "\n", with: " ")
+            return "string 长度 \(text.count)，头：\(preview)"
+        case .array(let list):
+            return "array \(list.count) 项"
+        case .object(let map):
+            return "object \(map.count) 键"
+        }
     }
 
     /// Recursively gathers string fields that look like manuscript

@@ -757,4 +757,16 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 - 实现：新建 Sources/ManuscriptProbe.swift。账号页设置组「运行日志」后加「文稿探针」行（未登录时另有诊断卡，匿名候选可达）。探针页：显示当前曲目，点「开始探针」后顺序试 9 个候选（track/simple 登录与匿名、字幕 POST 签名与未签名、字幕 GET 签名/v2/v1/未签名、移动单集信息匿名），每个独立记结果（状态、字节数、字段清单、脱敏响应头），失败不中断；解析尽力而为（lyric/draft 长度、LRC 与 JSON 时间轴分段识别）；完成后可导出探针报告 txt；解析到时间轴分段时同页出现同步文稿预览（按播放位置高亮、点行跳转）。
 - XmlyClient：白名单加字幕三路径（GET/POST）；track/simple 放宽可带 Cookie；attempt 的请求构造抽成 makeURLRequest，新增 probeRawRequest 复用同一构造（单次尝试、返回原始状态与响应体），现有 request() 行为不变。
 - 待真机验证：登录态播一集（建议凡人仙界篇第1282章）后跑探针，导出报告；看哪一候选返回非空文稿/时间轴分段，据此定正式文稿功能实现。注意候选若多个超时整轮最长约 3–4 分钟（结果逐个出）。
-- 出包：0.6.9，Codemagic 自动发 Release（构建号顺延 98）；Yuan 已装 0.6.8，可实测更新全流程（检查更新→下载→分享 LcSign→覆盖装）。
+- 出包：0.6.9，Codemagic 自动发 Release（构建号顺延 98）；Yuan 已装 0.6.8，可实测更新全流程（检查更新→下载→分享 LcSign→覆盖装）。**更新全流程已由 Yuan 于 2026-12-14 20:53 确认实测通过**（App 内更新升 0.6.9、账号数据保留、账号页显示 0.6.9 (98)）。探针第一轮报告（Yuan 20:49 导出，track 461963007）：track/simple 登录态 draft 仍空、无 lyric 字段；POST /mobile/track/subtitle 返回 Tomcat 405（路径存在、不支持 POST）；GET 同路径 400（签名/未签名皆然）；v1/v2 subtitle 404；/mobile/track/{id} lyric 空、isDraft=false。接口疑在 subtitle 路径上、差正确问法，第二轮见第四十四批。顶栏真机问题（Yuan 20:50 录屏）：safeAreaInset 挂法致「我的」页静止时大标题消失、顶栏默认磨砂，修复见第四十五批。
+
+## 第四十四批（0.6.10 已编）：文稿探针第二轮——subtitle 参数变体 + 播放信息转储
+
+- 新增候选 i–r（共 19 个）：subtitle 仅 trackId / 路径式 / device=ios / iOS UA / 带 uid 五种变体；baseInfo 播放响应转储（复用现有加密构造，解密明文后递归扫描 subtitle/lyric/draft/caption/text/manuscript 字段，播放直链脱敏）；/mobile/v1/track/play 同样深扫；网页源 /revision/track/subtitle 带 Cookie；manuscript 两种路径拼法。
+- XmlyClient：白名单与签名门加新路径（路径式用正则）；makeURLRequest/probeRawRequest 加 UA 覆盖参数（生产调用不传、行为不变）；新增 probeBaseInfoDump（照 trackInfo 构造、解密回明文交给探针，不折进 Track）。
+- 待真机验证：Yuan 跑探针导出报告，看 subtitle 变体哪种不再 400、baseInfo/play 明文里有无文稿字段，据此定正式实现。候选增至 19 个，多超时时整轮最长约 7–8 分钟（结果逐个出）。
+
+## 第四十五批（0.6.10 已编）：「我的」页大标题修复——切换条改分区头吸顶
+
+- 问题（Yuan 2026-12-14 20:50 录屏）：第四十二批的 safeAreaInset 悬浮挂法压缩了滚动区顶部安全区，导航栏误判已滚动——静止时大标题消失、顶栏默认磨砂，与历史页不一致。
+- 修法：撤 safeAreaInset，两个分段 List 各包进 Section，切换条作分区头靠 plain 样式吸顶（.textCase(nil) + 行内边距清零，.bar 底与分隔线保留）；loading/error 空态改 VStack 顶置切换条。静止时大标题「我的」在、切换条在其下；下滑标题收起、切换条吸顶，与历史页一致。
+- 待真机验证：静止大标题恢复；下滑标题收成小标题+磨砂、切换条吸顶位置贴合；切换条上下无多余空隙；切段/下拉刷新/空态正常；头像位置不受影响。
