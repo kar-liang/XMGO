@@ -72,6 +72,13 @@ final class LibraryStore {
     @ObservationIgnored private var histIdentity: String?
     @ObservationIgnored private var followingIdentity: String?
     @ObservationIgnored private var loadingSegments: Set<Int> = []
+    /// Batch 57: the in-flight page-1 load per segment, run
+    /// as an unstructured task so SwiftUI cancelling the
+    /// .refreshable / .task waiter (segment switch, content
+    /// branch churn) cannot cancel the network work itself —
+    /// on device that cancellation surfaced as a bogus
+    /// "加载失败 (CancellationError)" on the following tab.
+    @ObservationIgnored private var inFlightLoads: [Int: (id: UUID, task: Task<Void, Never>)] = [:]
     /// Set by HistoryProgressSink whenever a playback event is
     /// synced to the official history; cleared by the next
     /// successful history page-1 load.
@@ -91,6 +98,16 @@ final class LibraryStore {
         case 1: return histIdentity == identity
         default: return followingIdentity == identity
         }
+    }
+
+    /// Batch 57: whether the segment has completed a page-1
+    /// load (or disk restore) for the current account. The
+    /// view shows a spinner — not the empty state — until
+    /// this is true, so a first switch to 关注的主播 no
+    /// longer flashes 暂无关注 before data arrives.
+    func hasLoaded(segment: Int, services: AppServices) -> Bool {
+        let identity = services.accountStore.credentials?.identity ?? "anonymous"
+        return isLoaded(segment: segment, identity: identity)
     }
 
     /// Batch 25: per-segment page-1 disk snapshots so a cold start
@@ -235,6 +252,29 @@ final class LibraryStore {
 
     private func loadFirstPage(segment: Int, services: AppServices,
                                identity: String) async {
+        // Batch 57: coalesce concurrent callers onto one
+        // unstructured load task (see inFlightLoads). Awaiters
+        // may come and go; the load itself is never cancelled
+        // by view churn.
+        if let inFlight = inFlightLoads[segment] {
+            await inFlight.task.value
+            return
+        }
+        let loadID = UUID()
+        let task = Task { [weak self] in
+            await self?.performFirstPageLoad(segment: segment,
+                                             services: services,
+                                             identity: identity)
+        }
+        inFlightLoads[segment] = (loadID, task)
+        await task.value
+        if inFlightLoads[segment]?.id == loadID {
+            inFlightLoads[segment] = nil
+        }
+    }
+
+    private func performFirstPageLoad(segment: Int, services: AppServices,
+                                      identity: String) async {
         guard !loadingSegments.contains(segment) else { return }
         loadingSegments.insert(segment)
         defer { loadingSegments.remove(segment) }
@@ -274,9 +314,23 @@ final class LibraryStore {
             // written — the snapshot is page 1 by design.
             writeDisk(segment: segment, identity: identity)
         } catch {
-            if isEmpty(segment: segment) { errorText = describe(error) }
+            // Batch 57: cancellation is not a load failure —
+            // it only means a waiter went away. Never surface
+            // it, and leave the segment unloaded so the next
+            // appearance retries.
+            if !isCancellation(error), isEmpty(segment: segment) {
+                errorText = describe(error)
+            }
         }
         isLoading = false
+    }
+
+    private func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        return false
     }
 
     /// Paging, with the pre-batch-19 semantics unchanged: append
@@ -330,7 +384,6 @@ struct LibraryView: View {
     /// Batch 47: the segment picker hides while scrolling down
     /// (see segmentPickerHeader). Shared by both segment lists.
     @State private var pickerHidden = false
-    @State private var bandHeight: CGFloat = 0
 
     private var store: LibraryStore { services.library }
     private var currentIsEmpty: Bool { store.isEmpty(segment: segment) }
@@ -441,7 +494,12 @@ struct LibraryView: View {
     /// shows and nothing jumps on segment switch).
     private var content: some View {
         Group {
-            if store.isLoading && currentIsEmpty {
+            // Batch 57: spin until the segment has actually
+            // loaded once — isLoading alone could be false
+            // while a first load was still queued behind
+            // another caller, flashing the empty state.
+            if currentIsEmpty, store.errorText == nil,
+               store.isLoading || !store.hasLoaded(segment: segment, services: services) {
                 VStack(spacing: 0) {
                     segmentPicker
                     ProgressView("加载中…")
@@ -503,9 +561,18 @@ struct LibraryView: View {
     /// scroll (PickerVisibilityTracker drives bandHeight), so
     /// at rest the picker sits right under the large title
     /// and full clearance is reached before the header pins.
+    /// Batch 58 (device, 0.6.16): the band — even transparent
+    /// — extended the top frosted region 44pt below the
+    /// navigation bar, so 我的 scrolled frost was taller
+    /// than 历史/首页. The band is gone: the picker hides
+    /// before the header pins (dist > 48) and returns only
+    /// near the top (dist < 40) with the large title, so
+    /// the pinned header contributes zero height and the
+    /// frost matches the other pages. The avatar never
+    /// overlaps: the picker is gone before it could reach
+    /// the bar row.
     private var segmentPickerHeader: some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: bandHeight)
             if !pickerHidden {
                 segmentPicker
                     .transition(.opacity)
@@ -544,7 +611,6 @@ struct LibraryView: View {
             // shows again (the scroll tracker would also catch
             // this, but switching must not depend on it).
             pickerHidden = false
-            bandHeight = 0
             Task { await ensureLoaded() }
         }
     }
@@ -601,7 +667,7 @@ struct LibraryView: View {
                 .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
-            .modifier(PickerVisibilityTracker(hidden: $pickerHidden, bandHeight: $bandHeight))
+            .modifier(PickerVisibilityTracker(hidden: $pickerHidden))
             .refreshable { await store.refresh(segment: 0, services: services) }
         default:
             List {
@@ -664,7 +730,7 @@ struct LibraryView: View {
                 .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
-            .modifier(PickerVisibilityTracker(hidden: $pickerHidden, bandHeight: $bandHeight))
+            .modifier(PickerVisibilityTracker(hidden: $pickerHidden))
             .refreshable { await store.refresh(segment: 2, services: services) }
         }
     }
@@ -681,26 +747,55 @@ struct LibraryView: View {
 /// is iOS 26, and it applies to List as a scroll view.
 private struct PickerVisibilityTracker: ViewModifier {
     @Binding var hidden: Bool
-    @Binding var bandHeight: CGFloat
+
+    /// Distance at the last visibility toggle (batch 56
+    /// hysteresis: a toggle needs 12pt of travel since the
+    /// previous one, so rubber-band jitter cannot flicker
+    /// the picker).
+    @State private var lastToggleDist: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentOffset.y + geometry.contentInsets.top
+            .onScrollGeometryChange(for: ScrollSnapshot.self) { geometry in
+                ScrollSnapshot(
+                    dist: geometry.contentOffset.y + geometry.contentInsets.top,
+                    maxDist: geometry.contentSize.height
+                        - geometry.containerSize.height
+                        + geometry.contentInsets.top
+                        + geometry.contentInsets.bottom)
             } action: { oldValue, newValue in
-                // Batch 53: the 44pt clearance band grows with
-                // the first 44pt of scroll, so at rest the
-                // picker sits right under the large title
-                // (the pre-batch-47 height) and reaches full
-                // clearance before the header pins.
-                bandHeight = min(max(newValue, 0), 44)
-                if newValue < 40 {
-                    hidden = false
-                } else if newValue > 80, newValue > oldValue + 2 {
+                // Batch 58: no clearance band any more. The
+                // picker hides at dist > 48 — before the
+                // header pins and before it could reach the
+                // avatar's bar row — and returns only within
+                // 40pt of the top, with the large title. The
+                // pinned header is then zero-height, so the
+                // frosted region matches the other pages.
+                // Batch 56: freeze visibility while
+                // overscrolled past either end (bottom bounce
+                // oscillated the offset and twitched the
+                // page), and require 12pt of travel since
+                // the last toggle before toggling again.
+                let dist = newValue.dist
+                if dist < 40 {
+                    if hidden {
+                        hidden = false
+                        lastToggleDist = dist
+                    }
+                    return
+                }
+                if dist > newValue.maxDist - 1 || dist < 0 {
+                    return
+                }
+                if !hidden, dist > 48, dist - lastToggleDist > 12 {
                     hidden = true
-                } else if newValue < oldValue - 2 {
-                    hidden = false
+                    lastToggleDist = dist
                 }
             }
+    }
+
+    private struct ScrollSnapshot: Equatable {
+        let dist: CGFloat
+        let maxDist: CGFloat
     }
 }

@@ -23,6 +23,26 @@ struct ManuscriptContent {
     let rawHead: String
 }
 
+/// One timed manuscript line: start offset in seconds + text.
+/// (Moved here from the probe in batch 55 when the probe page
+/// was deleted; the production parsers below own it now.)
+struct TimedLine: Equatable {
+    let start: Double
+    let text: String
+    /// End of the line in seconds when known (AIDoc JSON).
+    var end: Double? = nil
+    /// Word-level pieces for karaoke highlighting (AIDoc JSON
+    /// wordPieces); empty for other formats.
+    var words: [TimedWord] = []
+}
+
+/// One word piece of an AIDoc line (batch 54).
+struct TimedWord: Equatable {
+    let start: Double
+    let end: Double
+    let text: String
+}
+
 enum ManuscriptServiceError: Error {
     case downloadFailed(String)
 }
@@ -195,7 +215,7 @@ enum ManuscriptService {
         if let lines = parseJSONLines(text), !lines.isEmpty {
             return ManuscriptContent(lines: lines, timed: true, rawHead: rawHead)
         }
-        let lrc = ManuscriptProbeParsing.parseLRC(text)
+        let lrc = parseLRC(text)
         if !lrc.isEmpty {
             return ManuscriptContent(lines: lrc, timed: true, rawHead: rawHead)
         }
@@ -209,6 +229,65 @@ enum ManuscriptService {
     }
 
     // MARK: AIDoc JSON (batch 54)
+
+    /// Formats a line start as m:ss for the manuscript page.
+    static func timeText(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// LRC parser (moved from the probe in batch 55): lines
+    /// with one or more [mm:ss.xx] stamps; at least two
+    /// distinct lines must survive normalization.
+    private static func parseLRC(_ text: String) -> [TimedLine] {
+        var lines: [TimedLine] = []
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var rest = String(rawLine)
+            var stamps: [Double] = []
+            while rest.hasPrefix("[") {
+                guard let close = rest.firstIndex(of: "]") else { break }
+                let inside = String(rest[rest.index(after: rest.startIndex)..<close])
+                guard let stamp = lrcStamp(inside) else { break }
+                stamps.append(stamp)
+                rest = String(rest[rest.index(after: close)...])
+            }
+            let lyric = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            if stamps.isEmpty || lyric.isEmpty { continue }
+            for stamp in stamps {
+                lines.append(TimedLine(start: stamp, text: lyric))
+            }
+        }
+        return normalizedLRC(lines)
+    }
+
+    private static func lrcStamp(_ inside: String) -> Double? {
+        let parts = inside.split(separator: ":")
+        if parts.count == 2 {
+            guard let minutes = Double(parts[0]),
+                  let seconds = Double(parts[1]) else { return nil }
+            return minutes * 60 + seconds
+        }
+        if parts.count == 3 {
+            guard let hours = Double(parts[0]),
+                  let minutes = Double(parts[1]),
+                  let seconds = Double(parts[2]) else { return nil }
+            return hours * 3600 + minutes * 60 + seconds
+        }
+        return nil
+    }
+
+    private static func normalizedLRC(_ lines: [TimedLine]) -> [TimedLine] {
+        if lines.count < 2 { return [] }
+        let sorted = lines.sorted { $0.start < $1.start }
+        var unique: [TimedLine] = []
+        for line in sorted {
+            if let last = unique.last, last.start == line.start, last.text == line.text {
+                continue
+            }
+            unique.append(line)
+        }
+        return unique.count >= 2 ? unique : []
+    }
 
     private static func parseAIDoc(_ text: String) -> [TimedLine]? {
         guard let decoded = try? JSONDecoder().decode(JSONValue.self,
@@ -268,7 +347,7 @@ enum ManuscriptService {
         var strings: [String] = []
         collectStrings(decoded, depth: 0, into: &strings)
         for string in strings {
-            let lrc = ManuscriptProbeParsing.parseLRC(string)
+            let lrc = parseLRC(string)
             if !lrc.isEmpty { return lrc }
             if let srt = parseSRT(string), !srt.isEmpty { return srt }
             if let plain = parseTimedLines(string), !plain.isEmpty { return plain }

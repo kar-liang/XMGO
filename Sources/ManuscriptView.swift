@@ -193,7 +193,7 @@ private struct TimedManuscriptList: View {
                             engine.seek(to: line.start)
                         } label: {
                             HStack(alignment: .top, spacing: 10) {
-                                Text(ManuscriptProbeRunner.timeText(line.start))
+                                Text(ManuscriptService.timeText(line.start))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .frame(width: 46, alignment: .trailing)
