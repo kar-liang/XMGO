@@ -486,6 +486,16 @@ struct LibraryView: View {
     /// band, so it reads as one frosted surface with the bar
     /// and leaves no seam line. At rest the band is just extra
     /// space between the large title and the picker.
+    /// Batch 49 (device, 0.6.11): the .bar background covering
+    /// the whole header — including the 44pt band — rendered
+    /// as one big flat gray slab under the small title (the
+    /// band has nothing in it, so its frosted fill read as a
+    /// solid block, unlike the navigation bar's own blur over
+    /// scrolling content). The band is now transparent: the
+    /// bar's blur and the content scrolling under it show
+    /// through, and only the picker row itself keeps the .bar
+    /// fill (segmentPicker's own background), so the frosted
+    /// strip is exactly the picker's height.
     private var segmentPickerHeader: some View {
         VStack(spacing: 0) {
             Color.clear.frame(height: 44)
@@ -494,7 +504,6 @@ struct LibraryView: View {
                     .transition(.opacity)
             }
         }
-        .background(.bar)
         .animation(.easeInOut(duration: 0.25), value: pickerHidden)
         .textCase(nil)
         .listRowInsets(EdgeInsets())
