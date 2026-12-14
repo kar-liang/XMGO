@@ -385,10 +385,13 @@ struct LibraryView: View {
             // exactly like a toolbar item would — and it sits
             // above the large title / segmented picker, never
             // covering them. Batch 36: the button itself is the
-            // shared AccountAvatarButton (same component, same
-            // slot on 首页 / 历史 / 我的); this view keeps only
-            // the overlay positioning and its own login sheet for
-            // the login guide's 去登录 button.
+            // shared AccountAvatarButton; batch 39 removed the
+            // Home / History copies after three rounds of
+            // cross-page position mismatch on device, so this
+            // overlay on 我的 is now the only account entry.
+            // This view keeps the overlay positioning and its
+            // own login sheet for the login guide's 去登录
+            // button.
             .overlay(alignment: .topTrailing) {
                 AccountAvatarButton()
                     .padding(.trailing, 16)

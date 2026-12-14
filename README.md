@@ -710,10 +710,17 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 - 已完成（2026-12-14 16:08–16:30）：Codemagic 账号注册成功（GitHub OAuth，kar-liang）、Codemagic CI/CD GitHub App 已安装（All repositories）、XMGO 应用已添加（app id 6b1fa69801af5b05f550e360；应用页分支须选 swiftui-rewrite 才读得到 codemagic.yaml，main 分支无此文件）。首次验证构建（Index 1，构建 6b1fa88abddbd5451f9e4b5c）1m53s 成功，产物即 0.6.4-97（构建号 = GitHub 最新 Release 96 + 1），已解包核验（0.6.4/97、喜马 Lite、com.karliang.xmgo、UIBackgroundModes 含 audio、无 PlugIns，二进制含「检查更新」「用签名工具打开」）并直接发聊天。GitHub 侧 #98 已被容量取消、#99 已取消（避免重复出包）。期间 Codemagic 16:06 起重大故障（应用/构建加载不出），16:19 转 Monitoring 后恢复。
 - 仍待办：Yuan 创建细粒度 PAT 并填入 Codemagic 环境变量 GITHUB_TOKEN（未填时发布步骤跳过、只留 artifact；0.6.4-97 即人工转交，GitHub 上暂无 v0.6.4-97 Release，AltGallery 因此暂未收录 0.6.4，更新检查对 GitHub 最新 v0.6.2-96 显示「已是最新」属正确）。填好后下次 Codemagic 构建自动发 Release，0.6.5 可顺带验更新全流程。免费额度 500 分钟/月 M2，单并发；手动触发，不自动跑。
 
-## 第三十八批（0.6.5）：三页头像位置统一修复（Yuan 2026-12-14 16:38 真机反馈「三个页面三个位置」，附历史/首页截图）
+## 第三十八批（0.6.5-97 已交付，2026-12-14 16:44 Codemagic 构建 Index 2，提交 9d4be72）：三页头像位置统一修复（Yuan 2026-12-14 16:38 真机反馈「三个页面三个位置」，附历史/首页截图）
 
 - 根因：第三十六批三页用了两种定位机制。我的：overlay 挂在 NavigationStack 本体上（坐标系=整屏，top=safeTop，正确，0.5.2 起已验）。历史：overlay 挂在 NavigationStack 内部的内容 Group 上，内容区顶边在大标题栏之下，safeTop 内边距被重复计算，头像落低约 130pt、压住历史第一行（截图实证：头像在第一行右侧）。首页：头像在 fixedHeader 的 44pt 流内行里，与 overlay 两页差几 pt。
 - 修法：三页统一为同一机制——overlay 挂 NavigationStack 本体（trailing 16、top=safeAreaInsets.top），与我的逐字相同。历史把 overlay 从内容链挪到 NavigationStack 外；首页 NavigationStack 外包 GeometryReader 并加同一 overlay，fixedHeader 的头像行改为空 44pt 占位行（标题位置不变）。我的未动（它是基准）。
 - 附带行为（与我的现状一致）：overlay 在 NavigationStack 层，推入专辑页时头像仍浮在右上；我的自 0.5.2 起即如此，Yuan 未提出异议，先保持三页一致，若介意再收窄。
 - 待真机验证：三页切换时头像像素级不动；历史页头像回到标题行右上、不再压第一行；三页点头像开账号页正常；专辑页右上头像浮现是否可接受。
 - 出包：Codemagic 构建号取 GitHub 最新 Release+1，0.6.4-97 未发 GitHub Release，故本版 Codemagic 构建号仍为 97（0.6.5-97，版本号不同不影响更新比较）；GitHub 侧本次推送的运行若成功将发 v0.6.5-100，可用已装的 0.6.4 实测更新全流程。
+
+## 第三十九批（0.6.6）：首页/历史头像删除，只留我的（Yuan 2026-12-14 16:47 定）
+
+- 0.6.5 三页统一机制后 Yuan 真机仍觉位置不对，决定不再纠结对齐：首页与历史的头像按钮删除，账号入口只保留我的页右上头像（0.5.2 起的 overlay，未动）。
+- 首页：删 GeometryReader + overlay，fixedHeader 保留空 44pt 栏行（标题高度与历史/我的大标题一致，右上角空着）；波形钮早在第三十六批已删，播放入口仍由 MiniPlayer 与正在播放行覆盖。历史：删 GeometryReader + overlay，回到普通 NavigationStack；本页 loginGuide 的「去登录」sheet 保留。AccountAvatarButton 组件保留（我的页在用）。
+- 待真机验证：首页/历史右上角无头像、标题位置正常；我的页头像点按开账号页正常。
+- 出包：Codemagic 构建号仍为 97（GitHub 最新 Release 未变），本版为 0.6.6-97；GitHub 侧本次推送运行若成功将发 v0.6.6-101，可实测更新全流程。

@@ -40,7 +40,13 @@ import SwiftUI
 // the capsule: Home now uses the shared AccountAvatarButton
 // (44pt, same slot as 我的 / 历史), the waveform entry is gone
 // (mini player + now-playing row already open the player), and
-// the sheets + profile nudge live inside the button.
+// the sheets + profile nudge live inside the button. Batch 39
+// supersedes batch 36/38: three pages never landed the avatar
+// at the identical spot on device, so Yuan dropped the Home
+// and History avatars entirely — the account entry lives
+// only on 我的 (LibraryView's overlay + AccountAvatarButton),
+// and Home's header keeps just the empty 44pt bar row so the
+// title height matches the other tabs.
 //
 // Batch 27 (item 4): MeloX-style pinned header. The home page
 // used to be a NavigationStack large title, which collapses on
@@ -225,11 +231,10 @@ struct HomeView: View {
     private var feed: HomeFeedStore { services.homeFeed }
 
     var body: some View {
-        GeometryReader { proxy in
-            NavigationStack {
-                VStack(spacing: 0) {
-                    fixedHeader
-                    Group {
+        NavigationStack {
+            VStack(spacing: 0) {
+                fixedHeader
+                Group {
                     if let content = feed.content {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 28) {
@@ -270,22 +275,6 @@ struct HomeView: View {
             // (Batch 36: the account/login sheets and the
             // refreshProfile nudge moved into AccountAvatarButton.)
             .task { await feed.loadIfNeeded(services: services) }
-            }
-            // Batch 38: the account avatar button lives in
-            // the exact overlay slot 我的 / 历史 use (plain
-            // overlay on the NavigationStack, trailing 16pt,
-            // top = safe-area top) instead of an in-flow row
-            // in fixedHeader, so all three tab roots place it
-            // through one identical code path. Batch 36 put
-            // it in the header's 44pt row and the three pages
-            // still disagreed by a few points on device
-            // (Yuan's 0.6.4 screenshots); the header keeps an
-            // empty 44pt row so the title does not move.
-            .overlay(alignment: .topTrailing) {
-                AccountAvatarButton()
-                    .padding(.trailing, 16)
-                    .padding(.top, proxy.safeAreaInsets.top)
-            }
         }
     }
 
@@ -293,14 +282,16 @@ struct HomeView: View {
 
     /// MeloX-style pinned header: it sits outside the ScrollView,
     /// so it never moves while the feed scrolls underneath it.
-    /// Top to bottom: an empty 44pt bar row (the account avatar
-    /// button floats over it in the shared NavigationStack
-    /// overlay, batch 38) and the large "首页" title. The whole
-    /// header is opaque (.background) so scrolling content is
-    /// clipped at its bottom edge, like MeloX's. The title is a
-    /// plain large-title Text — exactly what the system large
-    /// title renders — but as an in-flow view it can never
-    /// collapse.
+    /// Top to bottom: an empty 44pt bar row (keeps the title at
+    /// the same height as the system large titles on 历史 /
+    /// 我的； the account avatar button that floated here in
+    /// batches 36-38 was removed in batch 39 — Yuan decided
+    /// the avatar lives only on 我的） and the large "首页"
+    /// title. The whole header is opaque (.background) so
+    /// scrolling content is clipped at its bottom edge, like
+    /// MeloX's. The title is a plain large-title Text —
+    /// exactly what the system large title renders — but as an
+    /// in-flow view it can never collapse.
     private var fixedHeader: some View {
         VStack(spacing: 0) {
             Color.clear
