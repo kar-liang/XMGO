@@ -706,9 +706,9 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 
 - 起因：GitHub macOS runner 容量紧张，0.6.3 构建 #97 三次被取消（job 未被 runner 接取）。Yuan 在三方案（换 Intel 池 / 双池竞速 / Codemagic 备用）中选 Codemagic。
 - 已做：仓库根新增 codemagic.yaml（commit e16e1de），手动触发（无 triggering 段，推送不自动跑）；instance mac_mini_m2、Xcode 26.3；步骤与 GitHub workflow 一一对应（XcodeGen、图标解码、未签名构建、PlistBuddy 注入 audio、Payload 打包）。构建号取 GitHub 最新 Release 标签 +1（经 releases/latest 重定向解析，不占 API 限流），与 GitHub 序列连续，更新检查的版本比较不受影响；解析失败则构建直接失败、不发错号包。
-- 发布：Codemagic 环境变量 GITHUB_TOKEN（细粒度 PAT，仅 kar-liang/XMGO 的 Contents 写权限）存在时自动建 Release 并上传 XMGO.ipa，与 GitHub 路线产物一致；未设 token 时只留 Codemagic artifact 人工转交。
+- 发布：Codemagic 变量组 github（应用设置 Secret）含 GITHUB_TOKEN（细粒度 PAT，XMGO + MangaDock 两仓库 Contents 写，MangaDock 为 Yuan 2026-12-14 决定一并勾选），存在时自动建 Release 并上传 XMGO.ipa，与 GitHub 路线产物一致；未设 token 时只留 Codemagic artifact 人工转交。
 - 已完成（2026-12-14 16:08–16:30）：Codemagic 账号注册成功（GitHub OAuth，kar-liang）、Codemagic CI/CD GitHub App 已安装（All repositories）、XMGO 应用已添加（app id 6b1fa69801af5b05f550e360；应用页分支须选 swiftui-rewrite 才读得到 codemagic.yaml，main 分支无此文件）。首次验证构建（Index 1，构建 6b1fa88abddbd5451f9e4b5c）1m53s 成功，产物即 0.6.4-97（构建号 = GitHub 最新 Release 96 + 1），已解包核验（0.6.4/97、喜马 Lite、com.karliang.xmgo、UIBackgroundModes 含 audio、无 PlugIns，二进制含「检查更新」「用签名工具打开」）并直接发聊天。GitHub 侧 #98 已被容量取消、#99 已取消（避免重复出包）。期间 Codemagic 16:06 起重大故障（应用/构建加载不出），16:19 转 Monitoring 后恢复。
-- 仍待办：Yuan 创建细粒度 PAT 并填入 Codemagic 环境变量 GITHUB_TOKEN（未填时发布步骤跳过、只留 artifact；0.6.4-97 即人工转交，GitHub 上暂无 v0.6.4-97 Release，AltGallery 因此暂未收录 0.6.4，更新检查对 GitHub 最新 v0.6.2-96 显示「已是最新」属正确）。填好后下次 Codemagic 构建自动发 Release，0.6.5 可顺带验更新全流程。免费额度 500 分钟/月 M2，单并发；手动触发，不自动跑。
+- 已完成（2026-12-14 19:42）：Yuan 创建细粒度 PAT（XMGO + MangaDock 两仓库 Contents 写）并填入 Codemagic 变量组 github 的 GITHUB_TOKEN（Secret）；codemagic.yaml 同步加 environment.groups 引用 github 组。自动发 Release 全链路随本次 Codemagic 构建验证。免费额度 500 分钟/月 M2，单并发；手动触发，不自动跑。
 
 ## 第三十八批（0.6.5-97 已交付，2026-12-14 16:44 Codemagic 构建 Index 2，提交 9d4be72）：三页头像位置统一修复（Yuan 2026-12-14 16:38 真机反馈「三个页面三个位置」，附历史/首页截图）
 
@@ -733,7 +733,7 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 - 待真机验证：三页顶栏同为磨砂玻璃、内容从栏下滚过；默认状态三页大标题同高；首页滚动折叠与另两页一致；下拉刷新正常。
 - 出包：Codemagic 构建号仍为 97（0.6.7-97）；GitHub 侧本次推送运行若成功将发 v0.6.7-102，可实测更新全流程。
 
-## 第四十一批（0.6.8）：播放失败日志增强 + 地址失效自动重解析（Yuan 2026-12-14 17:03 真机截图：三体第二集播到 30:44 弹「The requested URL was not found on this server.」，他要求下个版本加日志记录并导出给他）
+## 第四十一批（0.6.8-97 已交付，2026-12-14 17:09 Codemagic 构建 Index 5，提交 b5a6a0a）：播放失败日志增强 + 地址失效自动重解析（起因：Yuan 17:03 误发 MangaDock ABS 播放 404 截图到本聊天并要求加日志；经核对该失败属 MangaDock 听书、已转交 MangaDock 聊天，本批增强对 XMGO 自身播放问题同样适用）
 
 - 背景：0.6.2 起已有播放运行日志（账号页→运行日志，可导出），本次失败在旧日志里应已有「播放器加载失败」一行（domain+code）。Yuan 尚未导出；本批把日志加细到能定性 404 来源，并顺带做自动恢复。
 - 日志增强（仍只记播放、不记敏感信息，URL 沿用 host+path+参数名脱敏）：
@@ -743,4 +743,4 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
   - 失败：播放器加载失败/播放中断两处改记增强详情——错误本体 + underlying 错误链（2 层）+ AVPlayerItem errorLog 最后一事件（HTTP 状态码、domain、comment、脱敏 URI）+ trackId + 当前位置 + 待 seek 位置。
 - 自动恢复：失败判定为地址失效（errorLog 状态 404/410、NSURLError -1100、AVFoundation -11828，含 underlying 链）时，清该集 URL 缓存与预取、重新解析并在原位置重载，每次用户点播/切集只重试一次（staleRetryTrackId 守卫，play/selectIndex 重置）；重试日志记 warn「疑似音频地址失效，重新解析重试一次」。重试仍失败才弹错，文案改中文「音频地址失效，请重试」（不再把 AVFoundation 英文原样抛给用户）。
 - 待真机验证：正常播放日志新增「解析新取/载入/就绪」三行且数值合理；再遇播不了时先看是否自动重试成功，失败则导出日志（错误行应带 errorLog 状态码与来源）；三体第二集复播看时长显示与日志里的实际/元数据时长对。
-- 出包：Codemagic 构建号仍为 97（0.6.8-97）；GitHub 侧本次推送运行若成功将发 v0.6.8-103，可实测更新全流程。
+- 出包：Codemagic 构建号仍为 97（0.6.8-97）；GitHub 侧本次推送运行 #103 在 macos-15 池 15 分钟未排上机器失败。Yuan 17:33 批准改池，workflow runs-on 已改 macos-26（提交 1689254，浏览器提交），#104 同样排队超时失败。Yuan 18:14 批准加看门狗：Build IPA watchdog 已部署到 main 分支（提交 84d505d，workflow_run+每 30 分钟 schedule+手动触发；只重跑零执行步骤的排队取消、提交须为分支头、最多 4 次尝试、12 小时内），已把 #104 重跑到 attempt 4。Yuan 19:42 填好 Codemagic PAT（见第三十七批），codemagic.yaml 加 groups 引用后由 Codemagic 构建自动发 Release 验证全链路。改池原因：MangaDock 用 macos-latest（macOS 26 新池）同日三轮 CI 均顺利，macos-15 老池在淘汰中。
