@@ -30,6 +30,7 @@ struct AccountView: View {
     @State private var loggingOut = false
     @State private var showLogin = false
     @State private var showAccountSwitch = false
+    @State private var showProbe = false
     @State private var imageCacheSize: Int64?
     @State private var dataCacheSize: Int64?
     @State private var confirmClearImages = false
@@ -50,6 +51,7 @@ struct AccountView: View {
                     } else {
                         storageGroup
                         aboutGroup
+                        probeGroup
                     }
                 }
                 .padding(.horizontal, 16)
@@ -68,6 +70,9 @@ struct AccountView: View {
             }
             .sheet(isPresented: $showAccountSwitch) {
                 AccountSwitchSheet()
+            }
+            .sheet(isPresented: $showProbe) {
+                ManuscriptProbeView()
             }
             .task {
                 await accountStore.refreshProfile()
@@ -482,6 +487,43 @@ struct AccountView: View {
                     LogView()
                 } label: {
                     settingsRow(icon: "list.clipboard", title: "运行日志",
+                                showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 56)
+
+                // Batch 43: manuscript probe — tries candidate
+                // subtitle endpoints with the live session and
+                // reports what each returns (diagnostic sheet).
+                Button {
+                    showProbe = true
+                } label: {
+                    settingsRow(icon: "text.magnifyingglass", title: "文稿探针",
+                                showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in:
+                            RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+
+    /// Batch 43: logged-out counterpart of the settings-group
+    /// probe row — the anonymous candidates still run, so the
+    /// probe stays reachable without an account.
+    private var probeGroup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("诊断")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+
+            VStack(spacing: 0) {
+                Button {
+                    showProbe = true
+                } label: {
+                    settingsRow(icon: "text.magnifyingglass", title: "文稿探针",
                                 showsChevron: true)
                 }
                 .buttonStyle(.plain)

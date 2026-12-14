@@ -420,23 +420,20 @@ struct LibraryView: View {
         }
     }
 
+    /// Batch 42: the segment picker floats in a top safe-area
+    /// inset instead of sitting in a VStack above the list. With
+    /// the VStack the List scrolled in its own box below the
+    /// picker, so the navigation bar never saw the scroll: the
+    /// large title stayed large and the bar never turned to
+    /// frosted glass, unlike 首页 / 历史 where the list is the
+    /// page scroll. As an inset the List becomes the page scroll
+    /// again — the title collapses and the bar frosts on scroll,
+    /// matching the other two pages — while the picker stays
+    /// pinned and visible, with list content scrolling under its
+    /// material. The inset wraps the loading / error states too,
+    /// so switching segments does not jump.
     private var content: some View {
-        VStack(spacing: 0) {
-            // Batch 21: only 订阅 / 关注的主播 remain here — the
-            // tags keep their LibraryStore segment indices (0 / 2);
-            // 历史 is segment 1 in the store but lives in
-            // HistoryView now.
-            Picker("我的", selection: $segment) {
-                Text("订阅").tag(0)
-                Text("关注的主播").tag(2)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .onChange(of: segment) {
-                Task { await ensureLoaded() }
-            }
-
+        Group {
             if store.isLoading && currentIsEmpty {
                 ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -447,6 +444,30 @@ struct LibraryView: View {
             } else {
                 segmentList
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            segmentPicker
+        }
+    }
+
+    private var segmentPicker: some View {
+        // Batch 21: only 订阅 / 关注的主播 remain here — the
+        // tags keep their LibraryStore segment indices (0 / 2);
+        // 历史 is segment 1 in the store but lives in
+        // HistoryView now.
+        Picker("我的", selection: $segment) {
+            Text("订阅").tag(0)
+            Text("关注的主播").tag(2)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+        .onChange(of: segment) {
+            Task { await ensureLoaded() }
         }
     }
 

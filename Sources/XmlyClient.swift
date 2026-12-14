@@ -325,10 +325,18 @@ final class XmlyClient {
                 || path == "/comment-mobile/like"
                 || path == "/comment-mobile/v1/create"
                 || isStampedGet(path, pattern: #"^/mobile/comment/delete/[0-9]+$"#)
+                // Batch 43 (manuscript probe): candidate subtitle
+                // endpoint, probed raw only — no production caller.
+                || path == "/mobile/track/subtitle"
         }
         guard method == "GET" else { return false }
         if ["/mobile/v1/album/info", albumTracksPath,
-            "/lite-mobile/like/v1/user-likes"].contains(path) { return true }
+            "/lite-mobile/like/v1/user-likes",
+            // Batch 43 (manuscript probe): candidate subtitle
+            // endpoints, probed raw only — no production caller.
+            "/mobile/track/subtitle",
+            "/mobile/v1/track/v2/subtitle",
+            "/mobile/v1/track/subtitle"].contains(path) { return true }
         if isPlaypage(method, origin, path) || isAlbumOverview(method, origin, path)
             || isUserHomePage(method, origin, path) {
             return true
@@ -364,7 +372,12 @@ final class XmlyClient {
             || (account && origin == Self.pcOrigin)
             || (account && origin == Self.hotWordsOrigin
                 && !Self.isAlbumSearch(method, origin, path))
-            || (account && origin == Self.searchOrigin) {
+            || (account && origin == Self.searchOrigin
+                // Batch 43 (manuscript probe): the probe compares the
+                // track/simple manuscript fields with and without the
+                // account cookie, so this one web path may carry it
+                // (attempt already adds Origin/Referer for it).
+                && path != "/revision/track/simple") {
             // Upstream additionally rejects account-carrying requests to the
             // web/pc/hotwords origins outside the account endpoints; in this
             // port the web/pc endpoints are always called with
@@ -381,7 +394,14 @@ final class XmlyClient {
                  || (method == "POST" && origin == Self.mobile
                      && path == "/fans/follow")
                  || Self.isPlaypage(method, origin, path)
-                 || Self.isAlbumOverview(method, origin, path)) {
+                 || Self.isAlbumOverview(method, origin, path)
+                 // Batch 43 (manuscript probe): the official app's
+                 // subtitle fetch is believed signed; the probe tries
+                 // the candidate subtitle paths with x-tk attached.
+                 || (origin == Self.mobile
+                     && ["/mobile/track/subtitle",
+                         "/mobile/v1/track/v2/subtitle",
+                         "/mobile/v1/track/subtitle"].contains(path))) {
             throw XmlyException(code: "invalid_endpoint",
                                 message: "签名请求地址不受支持", definitive: true)
         }
@@ -450,10 +470,16 @@ final class XmlyClient {
         try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
-    private func attempt(method: String, origin: String, path: String,
-                         query: [(String, String)], data: [String: JSONValue]?,
-                         authenticated: Bool, signed: Bool,
-                         form: Bool) async throws -> [String: JSONValue] {
+    /// Builds the URLRequest exactly as upstream's `_attempt` does:
+    /// endpoint headers (collector / album-overview UA), Cookie +
+    /// Origin/Referer when authenticated, `x-tk` freshTicket when
+    /// signed, form or JSON body. Extracted in batch 43 so the
+    /// manuscript probe's raw request shares this one construction
+    /// path instead of duplicating the signing logic.
+    private func makeURLRequest(method: String, origin: String, path: String,
+                                query: [(String, String)], data: [String: JSONValue]?,
+                                authenticated: Bool, signed: Bool,
+                                form: Bool) throws -> URLRequest {
         guard var components = URLComponents(string: origin + path) else {
             throw XmlyException(code: "invalid_endpoint",
                                 message: "请求地址不受支持", definitive: true)
@@ -507,6 +533,57 @@ final class XmlyClient {
                 request.httpBody = try JSONEncoder().encode(JSONValue.object(data))
             }
         }
+        return request
+    }
+
+    /// Batch 43 (manuscript probe): one raw attempt that returns the
+    /// HTTP status and body text instead of the parsed payload, so
+    /// the probe can report what an unknown endpoint actually said
+    /// (including non-200 bodies `request` would map to errors).
+    /// Same whitelist, account/signed gates and request construction
+    /// as `request`; deliberately no retry loop and no API-code
+    /// mapping. Throws only for a disallowed endpoint, a missing
+    /// login on a signed call, or a transport error. The body is
+    /// capped at 64 KiB — enough to identify the response shape.
+    func probeRawRequest(method rawMethod: String, origin: String, path: String,
+                         query: [(String, String)] = [], data: [String: JSONValue]? = nil,
+                         account: Bool = true, signed: Bool = false,
+                         form: Bool = false) async throws -> (status: Int, body: String) {
+        if closed {
+            throw XmlyException(code: "client_closed", message: "连接已关闭",
+                                definitive: true)
+        }
+        let method = rawMethod.uppercased()
+        if !Self.endpointAllowed(method, origin, path) {
+            throw XmlyException(code: "invalid_endpoint",
+                                message: "请求地址不受支持", definitive: true)
+        }
+        let authenticated = account && credentials != nil
+        if authenticated { _ = try requireAccount() }
+        if signed && !authenticated {
+            throw XmlyException(code: "login_required",
+                                message: "签名请求需要登录", definitive: true)
+        }
+        let request = try makeURLRequest(method: method, origin: origin, path: path,
+                                         query: query, data: data,
+                                         authenticated: authenticated,
+                                         signed: signed, form: form)
+        let (bytes, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw XmlyException(code: "network", message: "请求失败或超时")
+        }
+        let capped = bytes.prefix(64 * 1024)
+        return (http.statusCode, String(decoding: capped, as: UTF8.self))
+    }
+
+    private func attempt(method: String, origin: String, path: String,
+                         query: [(String, String)], data: [String: JSONValue]?,
+                         authenticated: Bool, signed: Bool,
+                         form: Bool) async throws -> [String: JSONValue] {
+        let request = try makeURLRequest(method: method, origin: origin, path: path,
+                                         query: query, data: data,
+                                         authenticated: authenticated,
+                                         signed: signed, form: form)
 
         let (bytes, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
