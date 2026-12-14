@@ -1,0 +1,126 @@
+# Codemagic backup CI for XMGO (batch 37, 2026-12-14).
+#
+# Purpose: fallback build path when GitHub-hosted macOS runners
+# are capacity-starved (run #97 was cancelled three times on
+# 2026-12-14 without ever being acquired). Manual trigger only —
+# no `triggering:` section, so pushes never start Codemagic
+# builds; start one from the Codemagic UI (Start new build ->
+# branch swiftui-rewrite -> workflow "XMGO IPA (backup)").
+#
+# Mirrors .github/workflows/build.yml step for step: Xcode 26,
+# XcodeGen, icon decode, unsigned build, PlistBuddy audio-mode
+# injection, Payload zip.
+#
+# Build number: the update checker compares (version, build)
+# numerically, so Codemagic must continue the GitHub sequence,
+# not start its own. The "Compute build number" step reads the
+# current latest GitHub release tag via the releases/latest
+# redirect and uses build+1. If that lookup fails the build
+# fails loudly instead of publishing a wrong number.
+#
+# Publishing: if a GITHUB_TOKEN environment variable is set in
+# Codemagic (fine-grained PAT, Contents: write on kar-liang/XMGO
+# only), the last step creates the GitHub release and uploads
+# XMGO.ipa, identical to the GitHub workflow. Without the token
+# the IPA stays as a Codemagic artifact for manual relay.
+
+workflows:
+  xmgo-ipa-backup:
+    name: XMGO IPA (backup)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 26.3
+      vars:
+        GH_REPO: kar-liang/XMGO
+    scripts:
+      - name: Show toolchain
+        script: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        script: brew install xcodegen
+
+      - name: Decode app icon
+        script: |
+          base64 --decode -i icon-1024.b64 -o Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          ls -l Assets.xcassets/AppIcon.appiconset/
+
+      - name: Compute build number
+        script: |
+          VERSION=$(grep 'MARKETING_VERSION:' project.yml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          LATEST_TAG=$(curl -s -o /dev/null -w '%{redirect_url}' "https://github.com/$GH_REPO/releases/latest" | sed 's|.*/tag/||')
+          LATEST_BUILD=$(echo "$LATEST_TAG" | sed -n 's/.*-\([0-9][0-9]*\)$/\1/p')
+          if [ -z "$LATEST_BUILD" ]; then
+            echo "Could not parse latest release tag: '$LATEST_TAG'"
+            exit 1
+          fi
+          BUILD_NO=$((LATEST_BUILD + 1))
+          TAG="v$VERSION-$BUILD_NO"
+          echo "App version: $VERSION (build $BUILD_NO, tag $TAG; latest release $LATEST_TAG)"
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$BUILD_NO\"/" project.yml
+          echo "APP_VERSION=$VERSION" >> "$CM_ENV"
+          echo "BUILD_NO=$BUILD_NO" >> "$CM_ENV"
+          echo "RELEASE_TAG=$TAG" >> "$CM_ENV"
+
+      - name: Generate Xcode project
+        script: xcodegen generate
+
+      - name: Build app (unsigned)
+        script: |
+          xcodebuild \
+            -project XMGO.xcodeproj \
+            -scheme XMGO \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Add background audio mode
+        script: |
+          APP_PATH="build/Build/Products/Release-iphoneos/XMGO.app"
+          PLIST="$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST"
+
+      - name: Package IPA
+        script: |
+          APP_PATH="build/Build/Products/Release-iphoneos/XMGO.app"
+          test -d "$APP_PATH"
+          rm -rf Payload XMGO.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry XMGO.ipa Payload
+          ls -lh XMGO.ipa
+
+      - name: Publish GitHub release
+        script: |
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "GITHUB_TOKEN not set; skipping GitHub release publish."
+            echo "XMGO.ipa remains available as a Codemagic artifact."
+            exit 0
+          fi
+          API="https://api.github.com/repos/$GH_REPO"
+          AUTH="Authorization: Bearer $GITHUB_TOKEN"
+          RELEASE_JSON=$(curl -s -X POST "$API/releases" \
+            -H "$AUTH" -H "Accept: application/vnd.github+json" \
+            -d "{\"tag_name\":\"$RELEASE_TAG\",\"name\":\"XMGO v$APP_VERSION (build $BUILD_NO)\",\"target_commitish\":\"swiftui-rewrite\"}")
+          UPLOAD_URL=$(echo "$RELEASE_JSON" | sed -n 's/.*"upload_url": *"\([^"]*\)".*/\1/p' | sed 's/{.*//')
+          if [ -z "$UPLOAD_URL" ]; then
+            echo "Release creation failed:"
+            echo "$RELEASE_JSON"
+            exit 1
+          fi
+          curl -s -X POST "$UPLOAD_URL?name=XMGO.ipa" \
+            -H "$AUTH" -H "Content-Type: application/octet-stream" \
+            --data-binary @XMGO.ipa | head -c 400
+          echo
+          echo "Published https://github.com/$GH_REPO/releases/tag/$RELEASE_TAG"
+
+    artifacts:
+      - XMGO.ipa
