@@ -525,7 +525,13 @@ struct LibraryView: View {
         // section separators hidden (segmentList), the .bar
         // strip meets the list and the navigation bar without
         // a visible seam line.
-        .background(.bar)
+        // Batch 51 (device comparison, 0.6.12): the .bar fill
+        // still read as a gray band behind the picker at
+        // rest, which the pre-47 layout did not have. The
+        // row now takes the list's own background colour:
+        // invisible at rest, and when pinned it hides rows
+        // scrolling under it without a gray strip.
+        .background(Color(.systemBackground))
         .onChange(of: segment) {
             // A fresh segment starts at its top; the picker
             // shows again (the scroll tracker would also catch
