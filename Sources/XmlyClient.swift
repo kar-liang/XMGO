@@ -1336,6 +1336,10 @@ final class XmlyClient {
                     }
                 }
                 remember(cachedTrack)
+                // Batch 41: provenance for the playback log — a
+                // cached-URL play that later 404s reads very
+                // differently from a fresh resolve that 404s.
+                AppLog.info(.resolve, "解析走缓存 trackId=\(trackId) quality=\(candidate) url=\(AppLog.redactURL(entry.uri))")
                 return makeResolvedAudio(entry: entry, track: cachedTrack)
             }
         }
@@ -1367,6 +1371,13 @@ final class XmlyClient {
             ? wanted
             : Self.qualities.first { qualityName in candidates.contains { $0.0 == qualityName } }!
         let uri = candidates.first { $0.0 == chosen }!.1
+        // Batch 41: provenance for the playback log — which
+        // source produced the chosen URL (direct playUrl64/32,
+        // encrypted playUrlList, or the paid-endpoint fallback)
+        // and what else was on offer.
+        let chosenSource = candidates.first { $0.0 == chosen }!.2
+        let offered = candidates.map { "\($0.0)/\($0.2)" }.joined(separator: ",")
+        AppLog.info(.resolve, "解析新取 trackId=\(trackId) quality=\(chosen) source=\(chosenSource) candidates=\(offered) url=\(AppLog.redactURL(uri))")
         if uri.path.lowercased().contains("_preview_") {
             throw XmlyException(code: "preview_only",
                                 message: "服务器仅提供试听音频", definitive: true)
@@ -1389,16 +1400,17 @@ final class XmlyClient {
     /// Batch 11's availableQualities skipped the fallback, which is
     /// why paid tracks showed no selectable tier at all.
     private func collectCandidates(number: String, info: [String: JSONValue],
-                                   track: Track) async throws -> [(String, URL)] {
-        var candidates: [(String, URL)] = []
+                                   track: Track) async throws -> [(String, URL, String)] {
+        var candidates: [(String, URL, String)] = []
         var seen = Set<String>()
-        func add(_ type: String, _ value: JSONValue?, encrypted: Bool = false) throws {
+        func add(_ type: String, _ value: JSONValue?, encrypted: Bool = false,
+                 source: String = "direct") throws {
             guard let raw = value?.stringValue, !raw.isEmpty, !seen.contains(type)
             else { return }
             let decoded = encrypted && !raw.hasPrefix("https://") && !raw.hasPrefix("http://")
                 ? try XmlyCrypto.decrypt(raw, key: XmlyCrypto.playKey) : raw
             seen.insert(type)
-            candidates.append((type, try Self.mediaUri(decoded)))
+            candidates.append((type, try Self.mediaUri(decoded), source))
         }
         let authorized = track.isPaid == false || track.isAuthorized == true
         if authorized {
@@ -1421,7 +1433,8 @@ final class XmlyClient {
                           let type = entry["type"]?.stringValue,
                           Self.qualities.contains(type.lowercased())
                     else { continue }
-                    try add(type.lowercased(), entry["url"], encrypted: true)
+                    try add(type.lowercased(), entry["url"], encrypted: true,
+                            source: "playUrlList")
                 }
             }
         }
@@ -1436,7 +1449,7 @@ final class XmlyClient {
                                           albumId: track.albumId,
                                           uid: requireAccount().uid)
             if !seen.contains(paid.quality) {
-                candidates.append((paid.quality, paid.uri))
+                candidates.append((paid.quality, paid.uri, "paid"))
             }
         }
         return candidates

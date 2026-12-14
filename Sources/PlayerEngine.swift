@@ -321,6 +321,11 @@ final class PlayerEngine {
     @ObservationIgnored private var sessionActive = false
     @ObservationIgnored private var needsLoad = false
     @ObservationIgnored private var pendingStart: TimeInterval?
+    /// Batch 41: track id that already consumed its one
+    /// stale-URL re-resolve retry (see itemStatusChanged).
+    /// Reset whenever a new play or track switch begins, so
+    /// each user-initiated load gets exactly one retry.
+    @ObservationIgnored private var staleRetryTrackId: String?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
@@ -431,6 +436,7 @@ final class PlayerEngine {
               sourceAlbumId: String = "", source: String? = nil) {
         guard !tracks.isEmpty else { return }
         queueExtender = nil
+        staleRetryTrackId = nil
         saveProgressForCurrent()
         let clampedIndex = min(max(startIndex, 0), tracks.count - 1)
         queue = PlaybackQueue(
@@ -883,6 +889,10 @@ final class PlayerEngine {
         pendingStart = start
         position = start
         duration = audio.track.duration
+        // Batch 41: which path produced this item and what the
+        // catalogue claims the duration is — the two facts a
+        // "won't play" report needs before any error line.
+        AppLog.info(.player, "载入 \(audio.track.number) 来源=\(prebuiltItem != nil ? "预取" : "新解析") 元数据时长=\(Int(audio.track.duration))s 起始位置=\(Int(start))s")
         sink.playbackStarted(track: audio.track, position: start)
         updateNowPlaying()
         // Batch 31: the current track is up — start preparing the
@@ -981,14 +991,24 @@ final class PlayerEngine {
             forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
         ) { [weak self, weak item] note in
             guard let self, let item, self.player.currentItem === item else { return }
-            // Batch 33: the notification carries the error; log the
-            // player detail before the generic user-facing message.
-            if let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error {
-                AppLog.error(.player, "播放中断 \(AppLog.errorDetail(error))")
-            } else {
-                AppLog.error(.player, "播放中断（无错误信息）")
+            // Batch 33/41: the notification carries the error; log
+            // the enriched player detail before the generic
+            // user-facing message. A dead-URL interruption (e.g.
+            // a seek's range request hitting a 404) gets the same
+            // one-shot re-resolve retry as a load failure. The
+            // detail reads engine state, so it is built inside
+            // the main-actor block with the rest.
+            let noteError = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            MainActor.assumeIsolated {
+                if let noteError {
+                    AppLog.error(.player, "播放中断 \(AppLog.errorDetail(noteError)) \(self.playerFailureDetail(item))")
+                } else {
+                    AppLog.error(.player, "播放中断（无错误信息） \(self.playerFailureDetail(item))")
+                }
+                if !self.retryAfterStaleURL(item) {
+                    self.failMessage("音频读取中断，请重试")
+                }
             }
-            MainActor.assumeIsolated { self.failMessage("音频读取中断，请重试") }
         })
         itemTokens.append(center.addObserver(
             forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
@@ -1001,23 +1021,124 @@ final class PlayerEngine {
         })
     }
 
+    /// Batch 41: one-line player failure detail for the log —
+    /// the item error, its underlying-error chain, and the last
+    /// AVPlayerItem error-log event (HTTP status, domain,
+    /// comment, redacted URI). The error log is what separates
+    /// "CDN answered 404" from "network dropped": item.error
+    /// alone only says "Cannot Open".
+    private func playerFailureDetail(_ item: AVPlayerItem) -> String {
+        var parts: [String] = []
+        if let error = item.error {
+            parts.append(AppLog.errorDetail(error))
+            var underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? Error
+            var depth = 0
+            while let next = underlying, depth < 2 {
+                parts.append("underlying[\(AppLog.errorDetail(next))]")
+                underlying = (next as NSError).userInfo[NSUnderlyingErrorKey] as? Error
+                depth += 1
+            }
+        }
+        if let event = item.errorLog()?.events.last {
+            var eventText = "errorLog[status=\(event.errorStatusCode) domain=\(event.errorDomain)"
+            if let comment = event.errorComment, !comment.isEmpty {
+                eventText += " comment=\(AppLog.scrubURLs(in: comment))"
+            }
+            if let uri = event.uri, let url = URL(string: uri) {
+                eventText += " uri=\(AppLog.redactURL(url))"
+            }
+            eventText += "]"
+            parts.append(eventText)
+        }
+        if let track = currentTrack {
+            parts.append("trackId=\(track.number)")
+        }
+        parts.append("position=\(Int(position))s")
+        if let pendingStart {
+            parts.append("pendingStart=\(Int(pendingStart))s")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// Batch 41: does this failure look like the media URL
+    /// itself is gone (CDN 404/410, or AVFoundation's
+    /// cannot-open wrapping one)? Those are the failures a
+    /// fresh resolve can cure; network drops and decode
+    /// errors are not retried here.
+    private func isNotFoundFailure(_ item: AVPlayerItem) -> Bool {
+        if let status = item.errorLog()?.events.last?.errorStatusCode,
+           status == 404 || status == 410 {
+            return true
+        }
+        // Walk the error and its underlying chain: AVFoundation
+        // usually wraps the NSURLError (-1100 file-not-found)
+        // that a CDN 404 produces, and its own cannot-open
+        // (-11828) is the other shape the same failure takes
+        // when no error-log event was recorded. Retrying a
+        // genuine format problem once is harmless — the fresh
+        // resolve fails the same way and the error surfaces.
+        var current = item.error as NSError?
+        var depth = 0
+        while let error = current, depth < 3 {
+            if error.domain == NSURLErrorDomain && error.code == NSURLErrorFileDoesNotExist {
+                return true
+            }
+            if error.domain == AVFoundationErrorDomain && error.code == -11828 {
+                return true
+            }
+            current = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
+    }
+
+    /// Batch 41: one automatic recovery for a dead media URL —
+    /// drop the cached URL and the prefetched item, resolve
+    /// fresh, and reload at the same position. Returns true
+    /// when the retry was started (the caller then stays
+    /// silent instead of surfacing the failure).
+    private func retryAfterStaleURL(_ item: AVPlayerItem) -> Bool {
+        guard wantsPlayback, let track = currentTrack,
+              staleRetryTrackId != track.id,
+              isNotFoundFailure(item) else { return false }
+        staleRetryTrackId = track.id
+        AppLog.warn(.player, "疑似音频地址失效，重新解析重试一次 \(trackLabel(track))")
+        discardPrefetch()
+        if let client {
+            client.invalidate(trackId: track.number)
+        }
+        let resumeAt = pendingStart ?? (position > 0 ? position : nil)
+        loadCurrent(autoplay: true, startPosition: resumeAt, manualReplay: false)
+        return true
+    }
+
     private func itemStatusChanged(_ item: AVPlayerItem) {
         guard player.currentItem === item else { return }
         switch item.status {
         case .failed:
-            // Batch 33: log the player error (domain + code) before
+            // Batch 33/41: log the enriched player detail before
             // the user-facing message; failMessage itself stays
-            // log-free so a failure is recorded exactly once.
-            if let error = item.error {
-                AppLog.error(.player, "播放器加载失败 \(AppLog.errorDetail(error))")
+            // log-free so a failure is recorded exactly once. A
+            // dead-URL failure first gets its one re-resolve
+            // retry; only if that also fails does the user see
+            // the error.
+            AppLog.error(.player, "播放器加载失败 \(playerFailureDetail(item))")
+            if retryAfterStaleURL(item) { return }
+            if isNotFoundFailure(item) {
+                failMessage("音频地址失效，请重试")
             } else {
-                AppLog.error(.player, "播放器加载失败（无错误信息）")
+                failMessage(item.error?.localizedDescription ?? "载入音频失败")
             }
-            failMessage(item.error?.localizedDescription ?? "载入音频失败")
         case .readyToPlay:
             let itemDuration = item.duration.seconds
             if itemDuration.isFinite, itemDuration > 0 {
                 duration = itemDuration
+            }
+            // Batch 41: item duration vs catalogue metadata —
+            // the pair exposes duration-field mixups (a track
+            // whose UI showed a 47-hour total, 2026-12-14).
+            if let track = currentTrack {
+                AppLog.info(.player, "就绪 \(track.number) 实际时长=\(Int(itemDuration))s 元数据时长=\(Int(track.duration))s")
             }
             if let pendingStart {
                 self.pendingStart = nil
@@ -1129,6 +1250,7 @@ final class PlayerEngine {
     private func selectIndex(_ index: Int) {
         guard queue.tracks.indices.contains(index) else { return }
         saveProgressForCurrent(force: true)
+        staleRetryTrackId = nil
         queue.cursor = index
         persistSession()
         // Batch 33: one line per track switch (manual next/previous,
