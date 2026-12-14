@@ -1,0 +1,89 @@
+name: Build IPA watchdog
+
+# GitHub-hosted macOS runners sometimes cancel queued Build IPA
+# jobs before a runner ever picks them up (2026-12-14: runs
+# #98/#99 on macos-15 and #104 on macos-26 were all cancelled
+# while queued; no compile error). This watchdog re-runs the
+# latest Build IPA run when it ended cancelled, so a transient
+# runner shortage no longer needs a manual re-trigger.
+#
+# Safety rails:
+# - only re-runs runs that never actually started building:
+#   conclusion "cancelled", or "failure" with zero executed
+#   steps (GitHub reports queue-timeout cancellations both
+#   ways; a genuine compile failure always has executed
+#   steps and is never retried)
+# - only when that run's commit is still the branch head
+# - at most 4 attempts per run (run_attempt), then it stops
+# - only for runs created in the last 12 hours
+#
+# Placement: this file must live on the default branch
+# (main) — workflow_run and schedule triggers only fire
+# for workflows on the default branch. It watches Build
+# IPA runs on swiftui-rewrite (and main) from there.
+
+on:
+  workflow_run:
+    workflows: ["Build IPA"]
+    types: [completed]
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun-if-cancelled:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run latest cancelled Build IPA run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for BRANCH in swiftui-rewrite main; do
+            RUN_JSON=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?branch=$BRANCH&per_page=1" --jq '.workflow_runs[0] // empty')
+            if [ -z "$RUN_JSON" ]; then
+              echo "[$BRANCH] no Build IPA runs found"
+              continue
+            fi
+            RUN_ID=$(echo "$RUN_JSON" | jq -r '.id')
+            CONCLUSION=$(echo "$RUN_JSON" | jq -r '.conclusion')
+            ATTEMPT=$(echo "$RUN_JSON" | jq -r '.run_attempt')
+            RUN_SHA=$(echo "$RUN_JSON" | jq -r '.head_sha')
+            CREATED=$(echo "$RUN_JSON" | jq -r '.created_at')
+            HEAD_SHA=$(gh api "repos/$REPO/branches/$BRANCH" --jq '.commit.sha' 2>/dev/null || echo "")
+            AGE_H=$(( ( $(date -u +%s) - $(date -u -d "$CREATED" +%s) ) / 3600 ))
+            echo "[$BRANCH] latest run #$RUN_ID conclusion=$CONCLUSION attempt=$ATTEMPT age=${AGE_H}h sha=${RUN_SHA:0:7} head=${HEAD_SHA:0:7}"
+            if [ "$CONCLUSION" = "failure" ]; then
+              # A queue-timeout cancellation can surface as
+              # "failure"; it is distinguishable from a real
+              # build failure by having no executed steps.
+              EXECUTED=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure"))] | length')
+              echo "[$BRANCH] executed steps: $EXECUTED"
+              if [ "$EXECUTED" -gt 0 ]; then
+                echo "[$BRANCH] real build failure (steps ran), not retrying"
+                continue
+              fi
+            elif [ "$CONCLUSION" != "cancelled" ]; then
+              echo "[$BRANCH] not cancelled, nothing to do"
+              continue
+            fi
+            if [ "$RUN_SHA" != "$HEAD_SHA" ]; then
+              echo "[$BRANCH] run commit is no longer branch head, skipping"
+              continue
+            fi
+            if [ "$ATTEMPT" -ge 4 ]; then
+              echo "[$BRANCH] attempt cap (4) reached, stopping"
+              continue
+            fi
+            if [ "$AGE_H" -ge 12 ]; then
+              echo "[$BRANCH] run is older than 12h, skipping"
+              continue
+            fi
+            echo "[$BRANCH] re-running run #$RUN_ID (attempt $((ATTEMPT + 1)))"
+            gh run rerun "$RUN_ID" --repo "$REPO"
+          done
