@@ -261,10 +261,11 @@ final class LibraryStore {
             return
         }
         let loadID = UUID()
-        let task = Task { [weak self] in
-            await self?.performFirstPageLoad(segment: segment,
-                                             services: services,
-                                             identity: identity)
+        let task: Task<Void, Never> = Task { [weak self] in
+            guard let self else { return }
+            await self.performFirstPageLoad(segment: segment,
+                                            services: services,
+                                            identity: identity)
         }
         inFlightLoads[segment] = (loadID, task)
         await task.value
