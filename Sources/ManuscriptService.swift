@@ -54,6 +54,32 @@ enum ManuscriptService {
     /// default UA, 20s timeout, 2xx only. Also used by probe
     /// candidate s, which reports the raw outcome.
     static func downloadText(from url: URL) async throws -> (status: Int, text: String) {
+        // Batch 48: try the URL as given (https after the
+        // aiDocURL upgrade); on a transport-level failure fall
+        // back to the cleartext variant, which the xmcdn.com
+        // ATS exception in Info.plist permits. HTTP status
+        // errors are final (an expired signature will not heal
+        // by switching scheme).
+        var candidates = [url]
+        if url.scheme == "https",
+           var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.scheme = "http"
+            if let fallback = components.url { candidates.append(fallback) }
+        }
+        var lastError: Error?
+        for candidate in candidates {
+            do {
+                return try await downloadOnce(from: candidate)
+            } catch let error as ManuscriptServiceError {
+                throw error
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? ManuscriptServiceError.downloadFailed("文稿下载失败，请重试")
+    }
+
+    private static func downloadOnce(from url: URL) async throws -> (status: Int, text: String) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         let (data, response) = try await URLSession.shared.data(for: request)

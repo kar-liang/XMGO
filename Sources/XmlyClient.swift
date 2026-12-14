@@ -650,7 +650,15 @@ final class XmlyClient {
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else { return nil }
-        let normalized = raw.hasPrefix("//") ? "https:" + raw : raw
+        // Batch 48: playAIDocUrl arrives as http:// (audiopay
+        // CDN); iOS ATS blocks cleartext loads, so upgrade to
+        // https here (the CDN serves the same signed path over
+        // TLS). ManuscriptService keeps an http fallback behind
+        // the xmcdn.com ATS exception in case TLS ever fails.
+        var normalized = raw.hasPrefix("//") ? "https:" + raw : raw
+        if normalized.hasPrefix("http://") {
+            normalized = "https://" + normalized.dropFirst("http://".count)
+        }
         return URL(string: normalized)
     }
 

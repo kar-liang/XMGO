@@ -5,7 +5,7 @@ options:
     iOS: "26.0"
 settings:
   base:
-    MARKETING_VERSION: "0.6.11"
+    MARKETING_VERSION: "0.6.12"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
@@ -41,6 +41,15 @@ targets:
           - UIInterfaceOrientationPortrait
         UIBackgroundModes:
           - audio
+        # Batch 48: the AI manuscript file URL (playAIDocUrl)
+        # is issued as http:// on the audiopay CDN. The app
+        # upgrades it to https first; this exception only lets
+        # the cleartext fallback through ATS if TLS fails.
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            xmcdn.com:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         CFBundleURLTypes:
           - CFBundleURLName: com.karliang.xmgo
             CFBundleURLSchemes:
