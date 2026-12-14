@@ -631,6 +631,29 @@ final class XmlyClient {
         return (status, plain)
     }
 
+    /// Batch 46: the official AI manuscript file for a track.
+    /// Probe round 2 (device, logged in) found the field: the
+    /// decrypted baseInfo payload's trackInfo carries
+    /// `playAIDocUrl` — a signed audiopay CDN .txt URL
+    /// (sign/buy_key/timestamp/token parameters). This reuses
+    /// `trackInfo`'s exact exchange (signed encrypted baseInfo
+    /// with an account, anonymous fallback on login expiry) and
+    /// only reads that one field out of the map; trackInfo and
+    /// resolve are untouched. Returns nil when the field is
+    /// missing or empty (no AI manuscript for this track, or an
+    /// anonymous/expired session that never sees the field).
+    /// The signed URL is short-lived by design — callers fetch
+    /// it fresh per use and never cache it.
+    func aiDocURL(trackId: String) async throws -> URL? {
+        let info = try await trackInfo(trackId)
+        guard let raw = info["playAIDocUrl"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        let normalized = raw.hasPrefix("//") ? "https:" + raw : raw
+        return URL(string: normalized)
+    }
+
     private func attempt(method: String, origin: String, path: String,
                          query: [(String, String)], data: [String: JSONValue]?,
                          authenticated: Bool, signed: Bool,

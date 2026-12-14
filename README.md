@@ -763,10 +763,24 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 
 - 新增候选 i–r（共 19 个）：subtitle 仅 trackId / 路径式 / device=ios / iOS UA / 带 uid 五种变体；baseInfo 播放响应转储（复用现有加密构造，解密明文后递归扫描 subtitle/lyric/draft/caption/text/manuscript 字段，播放直链脱敏）；/mobile/v1/track/play 同样深扫；网页源 /revision/track/subtitle 带 Cookie；manuscript 两种路径拼法。
 - XmlyClient：白名单与签名门加新路径（路径式用正则）；makeURLRequest/probeRawRequest 加 UA 覆盖参数（生产调用不传、行为不变）；新增 probeBaseInfoDump（照 trackInfo 构造、解密回明文交给探针，不折进 Track）。
-- 待真机验证：Yuan 跑探针导出报告，看 subtitle 变体哪种不再 400、baseInfo/play 明文里有无文稿字段，据此定正式实现。候选增至 19 个，多超时时整轮最长约 7–8 分钟（结果逐个出）。
+- 待真机验证：Yuan 跑探针导出报告，看 subtitle 变体哪种不再 400、baseInfo/play 明文里有无文稿字段，据此定正式实现。候选增至 19 个，多超时时整轮最长约 7–8 分钟（结果逐个出）。**探针第二轮报告已定性（Yuan 2026-12-14 21:02 导出）**：subtitle 全部变体仍 400；baseInfo 转储（候选 l）明文 trackInfo 含 `playAIDocUrl`——audiopay CDN 带签名参数（sign/buy_key/timestamp/token/duration）的 .txt 地址，即官方 AI 文稿文件。正式实现见第四十六批。
 
 ## 第四十五批（0.6.10 已编）：「我的」页大标题修复——切换条改分区头吸顶
 
 - 问题（Yuan 2026-12-14 20:50 录屏）：第四十二批的 safeAreaInset 悬浮挂法压缩了滚动区顶部安全区，导航栏误判已滚动——静止时大标题消失、顶栏默认磨砂，与历史页不一致。
 - 修法：撤 safeAreaInset，两个分段 List 各包进 Section，切换条作分区头靠 plain 样式吸顶（.textCase(nil) + 行内边距清零，.bar 底与分隔线保留）；loading/error 空态改 VStack 顶置切换条。静止时大标题「我的」在、切换条在其下；下滑标题收起、切换条吸顶，与历史页一致。
-- 待真机验证：静止大标题恢复；下滑标题收成小标题+磨砂、切换条吸顶位置贴合；切换条上下无多余空隙；切段/下拉刷新/空态正常；头像位置不受影响。
+- 待真机验证：静止大标题恢复；下滑标题收成小标题+磨砂、切换条吸顶位置贴合；切换条上下无多余空隙；切段/下拉刷新/空态正常；头像位置不受影响。**真机结果（Yuan 2026-12-14 21:01 录屏、21:05 圈图、21:06 定性）**：大标题恢复，但切换条区域有几根细线（分区分隔线+条底 Divider）、观感突兀，吸顶时头像亦压分段；Yuan 要求滑动时隐藏切换条。修复见第四十七批。
+
+## 第四十六批（0.6.11 已编）：AI 同步文稿正式功能（探针第二轮定性 playAIDocUrl）
+
+- 接口：baseInfo 解密明文 trackInfo.playAIDocUrl 为带签名参数的 .txt 文稿文件地址（audiopay CDN）。XmlyClient 新增 aiDocURL(trackId:) 复用现有 trackInfo 路径只读该字段；签名 URL 每次现取不缓存。
+- 新建 ManuscriptService：下载 txt（CDN 直拉、不带喜马头、20s 超时、4 MiB 上限、UTF-8/GB18030）后宽容解析——JSON 时间轴对象（词级拼行）→ JSON Lines → LRC → SRT → 纯文本行式（起止秒）→ 段落兜底（timed=false）；按 trackId 进程内缓存。
+- 新建 ManuscriptView：播放页底部行加「文稿」按钮（评论/文稿/AirPlay/队列四项）；文稿页打开即加载（加载中/暂无文稿/失败重试/成功四态），有时间轴时逐句高亮跟随播放位置、自动滚动居中、点句跳转；无时间轴显示原文段落并注明；自动切集时文稿页跟随重载。
+- 探针页加候选 s：转储 playAIDocUrl（脱敏）下载的 txt 原文头 2000 字与解析结果，供按真实格式收窄解析。
+- 待真机验证：播一集点文稿，逐句高亮是否跟随、点句跳转是否准；若显示原文段落，导出探针报告（候选 s）看真实格式。
+
+## 第四十七批（0.6.11 已编）：顶栏细线去除 + 切换条随滚动隐藏（Yuan 2026-12-14 21:06 定）
+
+- 去细线：Section 分隔线全隐藏、撤切换条底部 Divider，header .bar 材质与导航栏无缝衔接。
+- 滚动隐藏：onScrollGeometryChange 跟踪距顶距离，下滑超 80pt 隐藏切换条（header 只剩 44pt 占位防头像重叠与内容跳变），上滑或回顶部 40pt 内恢复，0.25s 动画过渡；切段复位显示；空态照常显示。
+- 待真机验证：顶栏无细线；下滑切换条收起、上滑/回顶出现且不跳；头像不被压；切段正常。

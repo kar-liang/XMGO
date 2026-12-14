@@ -528,6 +528,8 @@ struct PlayerView: View {
 
     @State private var panel: Panel?
     @State private var showComments = false
+    /// Batch 46: the AI manuscript sheet (bottom row 文稿 button).
+    @State private var showManuscript = false
     /// Queue shown by switching the cover zone in place (batch 11:
     /// sheet-less; batch 23: matched-geometry morph into the
     /// queue header thumbnail, replacing the batch-21 page
@@ -585,6 +587,13 @@ struct PlayerView: View {
                         NavigationStack {
                             TrackCommentsView(track: track)
                         }
+                    }
+                }
+                // Batch 46: AI manuscript sheet; it carries its
+                // own NavigationStack and follows track changes.
+                .sheet(isPresented: $showManuscript) {
+                    if let track = engine.currentTrack {
+                        ManuscriptView(track: track)
                     }
                 }
                 .onAppear {
@@ -1405,15 +1414,19 @@ struct PlayerView: View {
         }
     }
 
-    /// Bottom row (batch 25): comments on the left, AirPlay in the
-    /// middle, queue on the right — the AirPlay picker moved back
-    /// here from the volume row (its original position). The single
-    /// exception to the bare-glyph look is the queue button's active
-    /// state (queue open), which uses the MeloX filled white disc.
+    /// Bottom row (batch 25, manuscript added in batch 46):
+    /// comments, manuscript, AirPlay, queue — evenly spaced
+    /// bare glyphs. The single exception to the bare-glyph look
+    /// is the queue button's active state (queue open), which
+    /// uses the MeloX filled white disc.
     private var bottomBar: some View {
         HStack(spacing: 0) {
             bareIconButton(systemImage: "text.bubble", label: "评论") {
                 showComments = true
+            }
+            Spacer()
+            bareIconButton(systemImage: "text.quote", label: "文稿") {
+                showManuscript = true
             }
             Spacer()
             AirPlayRoutePicker()

@@ -327,6 +327,9 @@ struct LibraryView: View {
 
     @State private var segment = 0
     @State private var showLogin = false
+    /// Batch 47: the segment picker hides while scrolling down
+    /// (see segmentPickerHeader). Shared by both segment lists.
+    @State private var pickerHidden = false
 
     private var store: LibraryStore { services.library }
     private var currentIsEmpty: Bool { store.isEmpty(segment: segment) }
@@ -460,10 +463,41 @@ struct LibraryView: View {
     /// default header insets are zeroed so the .bar strip spans
     /// the full width edge to edge, and textCase is cleared so
     /// no header styling leaks into the picker row.
+    ///
+    /// Batch 47 (three characterizations on device, 0.6.10):
+    /// the pinned picker stopped too high and overlapped the
+    /// avatar button (the NavigationStack-level overlay at the
+    /// top safe area, sitting on the 关注的主播 segment's
+    /// right end), and hairlines around the picker strip —
+    /// the section separators plus the picker's own bottom
+    /// Divider — looked abrupt. Yuan's call: hide the picker
+    /// while scrolling. So: the Divider is gone and the
+    /// sections hide their separators (see segmentList), and
+    /// the picker collapses on scroll down (PickerVisibility
+    /// Tracker below: hidden past ~80pt of downward scroll,
+    /// back on scroll up or under 40pt from the top). The 44pt
+    /// band on top of the header (the navigation bar's height)
+    /// stays in both states: it keeps the visible picker below
+    /// the bar's title/avatar row, and when the picker is
+    /// hidden it remains as a frosted placeholder so the
+    /// pinned header never overlaps the avatar row and the
+    /// content shift is only the animated picker height. The
+    /// .bar background covers the whole header including that
+    /// band, so it reads as one frosted surface with the bar
+    /// and leaves no seam line. At rest the band is just extra
+    /// space between the large title and the picker.
     private var segmentPickerHeader: some View {
-        segmentPicker
-            .textCase(nil)
-            .listRowInsets(EdgeInsets())
+        VStack(spacing: 0) {
+            Color.clear.frame(height: 44)
+            if !pickerHidden {
+                segmentPicker
+                    .transition(.opacity)
+            }
+        }
+        .background(.bar)
+        .animation(.easeInOut(duration: 0.25), value: pickerHidden)
+        .textCase(nil)
+        .listRowInsets(EdgeInsets())
     }
 
     private var segmentPicker: some View {
@@ -478,11 +512,16 @@ struct LibraryView: View {
         .pickerStyle(.segmented)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        // Batch 47: no bottom Divider any more — with the
+        // section separators hidden (segmentList), the .bar
+        // strip meets the list and the navigation bar without
+        // a visible seam line.
         .background(.bar)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
         .onChange(of: segment) {
+            // A fresh segment starts at its top; the picker
+            // shows again (the scroll tracker would also catch
+            // this, but switching must not depend on it).
+            pickerHidden = false
             Task { await ensureLoaded() }
         }
     }
@@ -534,8 +573,12 @@ struct LibraryView: View {
                 } header: {
                     segmentPickerHeader
                 }
+                // Batch 47: no section hairlines around the
+                // picker strip (top or bottom edge).
+                .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
+            .modifier(PickerVisibilityTracker(hidden: $pickerHidden))
             .refreshable { await store.refresh(segment: 0, services: services) }
         default:
             List {
@@ -593,9 +636,41 @@ struct LibraryView: View {
                 } header: {
                     segmentPickerHeader
                 }
+                // Batch 47: no section hairlines around the
+                // picker strip (top or bottom edge).
+                .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
+            .modifier(PickerVisibilityTracker(hidden: $pickerHidden))
             .refreshable { await store.refresh(segment: 2, services: services) }
         }
+    }
+}
+
+/// Batch 47: drives the segment picker's hide-on-scroll.
+/// The tracked value is the distance scrolled from the top
+/// (contentOffset plus the top content inset, so 0 at rest
+/// regardless of the large-title inset). Scrolling down past
+/// ~80pt hides the picker; scrolling up, or coming back
+/// within 40pt of the top, shows it again. The 2pt direction
+/// deadband keeps rubber-band jitter from flickering it.
+/// onScrollGeometryChange is iOS 18+; the deployment target
+/// is iOS 26, and it applies to List as a scroll view.
+private struct PickerVisibilityTracker: ViewModifier {
+    @Binding var hidden: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { oldValue, newValue in
+                if newValue < 40 {
+                    hidden = false
+                } else if newValue > 80, newValue > oldValue + 2 {
+                    hidden = true
+                } else if newValue < oldValue - 2 {
+                    hidden = false
+                }
+            }
     }
 }

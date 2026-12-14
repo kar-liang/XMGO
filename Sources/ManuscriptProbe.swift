@@ -11,6 +11,13 @@ import SwiftUI
 // decrypted baseInfo play payload for a full field scan, tries
 // the play/manuscript spellings, an iOS UA, and a uid parameter.
 //
+// Round 2 identified the endpoint (batch 46): the baseInfo
+// dump's trackInfo carries `playAIDocUrl`, a signed audiopay
+// CDN .txt — the official AI manuscript file. The subtitle
+// paths all stayed 400. Candidate s now exercises the
+// production path (ManuscriptService) and dumps the txt's
+// real shape so the format can be confirmed from the report.
+//
 // The official client's synced AI manuscript （逐句高亮文稿） comes
 // from an endpoint no third-party client has published yet.
 // Anonymous probing from the dev machine found nothing: the known
@@ -80,6 +87,10 @@ final class ManuscriptProbeRunner {
         /// When set, the candidate is not sent; the reason is
         /// recorded as its result (candidate r without a uid).
         var skipReason: String? = nil
+        // Batch 46 extension.
+        /// Fetch playAIDocUrl via baseInfo, download the AI
+        /// manuscript txt and parse it (candidate s).
+        var aiDoc: Bool = false
     }
 
     func run(track: Track, services: AppServices) async {
@@ -264,6 +275,18 @@ final class ManuscriptProbeRunner {
                       account: true, signed: true, form: false,
                       note: "参数里带当前账号 uid",
                       skipReason: uid.isEmpty ? "取不到当前账号 uid，未发送" : nil),
+            // Batch 46: round 2 identified playAIDocUrl in the
+            // baseInfo payload; this candidate exercises the
+            // production path end to end and dumps the txt
+            // shape (status, size, head, parse result) so the
+            // real format can be confirmed from the report.
+            Candidate(name: "s AI 文稿文件（playAIDocUrl）", method: "GET",
+                      origin: XmlyClient.mobile,
+                      path: "/fmobile-track/fmobile/track/v2/baseInfo → playAIDocUrl",
+                      query: [], data: nil,
+                      account: true, signed: true, form: false,
+                      note: "baseInfo 取 playAIDocUrl 后下载 txt 并解析（生产同路）",
+                      aiDoc: true),
         ]
     }
 
@@ -287,6 +310,11 @@ final class ManuscriptProbeRunner {
                 timedLines: [])
         }
         do {
+            if candidate.aiDoc {
+                return try await executeAIDoc(candidate, trackId: trackId,
+                                              client: client,
+                                              description: description)
+            }
             let status: Int
             let body: String
             if candidate.baseInfoDump {
@@ -347,6 +375,45 @@ final class ManuscriptProbeRunner {
                 rawHead: "",
                 timedLines: [])
         }
+    }
+
+    /// Batch 46, candidate s: the production AI-manuscript
+    /// path end to end — baseInfo playAIDocUrl (redacted to
+    /// host + path + parameter names), CDN download, tolerant
+    /// parse. Records the txt's real shape (status, bytes,
+    /// head, line count, timed or not) so the format can be
+    /// confirmed from the exported report.
+    private static func executeAIDoc(_ candidate: Candidate, trackId: String,
+                                     client: XmlyClient,
+                                     description: String) async throws -> ProbeResult {
+        guard let url = try await client.aiDocURL(trackId: trackId) else {
+            return ProbeResult(
+                name: candidate.name,
+                requestDescription: description,
+                statusText: "无 playAIDocUrl",
+                byteCount: 0,
+                summary: "baseInfo 的 trackInfo 里没有 playAIDocUrl（这集无 AI 文稿，或登录态未生效）",
+                keysText: "",
+                headText: "",
+                rawHead: "",
+                timedLines: [])
+        }
+        let download = try await ManuscriptService.downloadText(from: url)
+        let content = ManuscriptService.parse(download.text)
+        var summary = "playAIDocUrl \(AppLog.redactURL(url))；解析：\(content.lines.count) 行，timed=\(content.timed)"
+        if let first = content.lines.first {
+            summary += "，首行 [\(timeText(first.start))] \(String(first.text.prefix(80)))"
+        }
+        return ProbeResult(
+            name: candidate.name,
+            requestDescription: description,
+            statusText: "HTTP \(download.status)",
+            byteCount: download.text.utf8.count,
+            summary: summary,
+            keysText: "",
+            headText: AppLog.scrubURLs(in: String(download.text.prefix(300))),
+            rawHead: AppLog.scrubURLs(in: content.rawHead),
+            timedLines: content.timed ? content.lines : [])
     }
 
     /// Plain-text report for sharing: one section per candidate,
