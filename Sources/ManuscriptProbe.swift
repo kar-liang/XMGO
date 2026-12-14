@@ -124,11 +124,13 @@ final class ManuscriptProbeRunner {
             finished = true
             return
         }
+        let uid = services.accountStore.credentials?.uid ?? ""
         let candidates = Self.candidates(trackId: track.number,
                                          albumId: track.albumId,
-                                         uid: services.accountStore.credentials?.uid ?? "")
+                                         uid: uid)
         for candidate in candidates {
             let result = await Self.execute(candidate, trackId: track.number,
+                                            albumId: track.albumId, uid: uid,
                                             client: client)
             results.append(result)
             if timedLines.isEmpty && !result.timedLines.isEmpty {
@@ -313,6 +315,7 @@ final class ManuscriptProbeRunner {
     }
 
     private static func execute(_ candidate: Candidate, trackId: String,
+                                albumId: String, uid: String,
                                 client: XmlyClient) async -> ProbeResult {
         let queryText = candidate.query
             .map { "\($0.0)=\($0.1)" }.joined(separator: "&")
@@ -334,6 +337,7 @@ final class ManuscriptProbeRunner {
         do {
             if candidate.aiDocDecrypt {
                 return try await executeAIDocDecrypt(candidate, trackId: trackId,
+                                                     albumId: albumId, uid: uid,
                                                      client: client,
                                                      description: description)
             }
@@ -452,6 +456,7 @@ final class ManuscriptProbeRunner {
     /// derivation by name only — parameter values never
     /// leave the device.
     private static func executeAIDocDecrypt(_ candidate: Candidate, trackId: String,
+                                            albumId: String, uid: String,
                                             client: XmlyClient,
                                             description: String) async throws -> ProbeResult {
         guard let url = try await client.aiDocURL(trackId: trackId) else {
@@ -477,11 +482,13 @@ final class ManuscriptProbeRunner {
         let params = Dictionary(uniqueKeysWithValues:
             (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
                 .compactMap { item in item.value.map { (item.name, $0) } })
-        let keys = keyCandidates(params: params, trackId: trackId, url: url)
+        let keys = keyCandidates(params: params, trackId: trackId,
+                                 albumId: albumId, uid: uid, url: url)
+        let ivs = ivCandidates(params: params)
         let sample = Array(cipher.prefix(1024))
         var best: (name: String, score: Double, plain: [UInt8])?
         for (keyName, key) in keys {
-            for attempt in decryptAttempts(sample: sample, key: key) {
+            for attempt in decryptAttempts(sample: sample, key: key, ivs: ivs) {
                 let score = textScore(attempt.plain)
                 if best == nil || score > best!.score {
                     best = ("\(keyName) + \(attempt.mode)", score, attempt.plain)
@@ -504,11 +511,14 @@ final class ManuscriptProbeRunner {
             // Re-run the winning attempt on the full file and
             // feed the production parser.
             if let full = fullDecrypt(cipher: cipher, winnerName: winner.name,
-                                      keys: keys),
-               let text = String(bytes: full, encoding: .utf8) {
-                let content = ManuscriptService.parse(text)
-                summary += "；全量解密解析：\(content.lines.count) 行，timed=\(content.timed)"
-                if content.timed { timed = content.lines }
+                                      keys: keys, ivs: ivs) {
+                let text = String(bytes: full, encoding: .utf8)
+                    ?? String(bytes: full, encoding: .utf16LittleEndian)
+                if let text {
+                    let content = ManuscriptService.parse(text)
+                    summary += "；全量解密解析：\(content.lines.count) 行，timed=\(content.timed)"
+                    if content.timed { timed = content.lines }
+                }
             }
         }
         return ProbeResult(
@@ -523,25 +533,44 @@ final class ManuscriptProbeRunner {
             timedLines: timed)
     }
 
+    // Batch 52 (round 2 of the battery): round 1's best was
+    // noise (0.55), so widen the net — sha1/sha256 and
+    // base64-decoded derivations, uid/albumId material,
+    // salted combinations, IV variants from the parameters,
+    // XTEA (the 8-byte repeat alignment fits an 8-byte
+    // block cipher), literal fallback keys, and UTF-16
+    // plaintext scoring.
     private static func keyCandidates(params: [String: String], trackId: String,
+                                      albumId: String, uid: String,
                                       url: URL) -> [(String, [UInt8])] {
         var out: [(String, [UInt8])] = []
         func add(_ name: String, _ bytes: [UInt8]) {
             if !bytes.isEmpty { out.append((name, bytes)) }
         }
+        func addDigests(_ label: String, _ value: String) {
+            let bytes = Array(value.utf8)
+            add("md5(\(label))", md5(bytes))
+            add("md5hex16(\(label))", Array(md5Hex(value).prefix(16).utf8))
+            add("sha256(\(label))", sha256(bytes))
+            add("sha256前16(\(label))", Array(sha256(bytes).prefix(16)))
+            add("sha1前16(\(label))", Array(sha1(bytes).prefix(16)))
+            add("\(label)原文前16", Array(bytes.prefix(16)))
+            add("\(label)原文(RC4/XOR)", bytes)
+            if let decoded = hexDecode(value), decoded.count >= 16 {
+                add("hex(\(label))前16", Array(decoded.prefix(16)))
+            }
+            if let decoded = Data(base64Encoded: value), decoded.count >= 16 {
+                add("b64(\(label))前16", Array(decoded.prefix(16)))
+            }
+        }
         for param in ["buy_key", "token", "sign", "timestamp", "duration"] {
             guard let value = params[param], !value.isEmpty else { continue }
-            add("md5(\(param))", md5(Array(value.utf8)))
-            add("md5hex16(\(param))", Array(md5Hex(value).prefix(16).utf8))
-            add("\(param)原文前16", Array(value.utf8.prefix(16)))
-            if let decoded = hexDecode(value), decoded.count >= 16 {
-                add("hex(\(param))前16", Array(decoded.prefix(16)))
-            }
-            add("\(param)原文(RC4/XOR)", Array(value.utf8))
+            addDigests(param, value)
         }
         if let buy = params["buy_key"] {
             add("md5(buy_key+trackId)", md5(Array((buy + trackId).utf8)))
             add("md5(trackId+buy_key)", md5(Array((trackId + buy).utf8)))
+            add("sha256前16(buy_key+trackId)", Array(sha256(Array((buy + trackId).utf8)).prefix(16)))
         }
         if let token = params["token"] {
             add("md5(token+trackId)", md5(Array((token + trackId).utf8)))
@@ -549,18 +578,62 @@ final class ManuscriptProbeRunner {
         }
         if let sign = params["sign"] {
             add("md5(sign+trackId)", md5(Array((sign + trackId).utf8)))
+            add("md5(trackId+sign)", md5(Array((trackId + sign).utf8)))
         }
         if let buy = params["buy_key"], let token = params["token"] {
             add("md5(buy_key+token)", md5(Array((buy + token).utf8)))
             add("md5(token+buy_key)", md5(Array((token + buy).utf8)))
         }
+        if !uid.isEmpty {
+            addDigests("uid", uid)
+            add("md5(uid+trackId)", md5(Array((uid + trackId).utf8)))
+            add("md5(trackId+uid)", md5(Array((trackId + uid).utf8)))
+            if let buy = params["buy_key"] {
+                add("md5(buy_key+uid)", md5(Array((buy + uid).utf8)))
+                add("md5(uid+buy_key)", md5(Array((uid + buy).utf8)))
+            }
+        }
+        add("md5(albumId+trackId)", md5(Array((albumId + trackId).utf8)))
+        add("md5(trackId+albumId)", md5(Array((trackId + albumId).utf8)))
+        for salt in ["ximalaya", "xmly", "aidoc", "ting"] {
+            add("md5(\(salt)+trackId)", md5(Array((salt + trackId).utf8)))
+            add("md5(trackId+\(salt))", md5(Array((trackId + salt).utf8)))
+            if let buy = params["buy_key"] {
+                add("md5(\(salt)+buy_key)", md5(Array((salt + buy).utf8)))
+            }
+        }
         add("md5(文件名)", md5(Array(url.lastPathComponent.utf8)))
+        add("md5(文件名去扩展名)",
+            md5(Array(url.deletingPathExtension().lastPathComponent.utf8)))
         add("md5(路径)", md5(Array(url.path.utf8)))
         add("md5(trackId)", md5(Array(trackId.utf8)))
+        for literal in ["1234567812345678", "0123456789abcdef",
+                        "ximalaya12345678", "xmly123456789012"] {
+            add("字面量\(literal)", Array(literal.utf8))
+        }
         return out
     }
 
-    private static func decryptAttempts(sample: [UInt8], key: [UInt8])
+    private static func ivCandidates(params: [String: String]) -> [(String, [UInt8])] {
+        var out: [(String, [UInt8])] = [("IV0", [UInt8](repeating: 0, count: 16))]
+        if let ts = params["timestamp"] {
+            out.append(("IV=md5(timestamp)", md5(Array(ts.utf8))))
+            var padded = Array(ts.utf8.prefix(16))
+            while padded.count < 16 { padded.append(0) }
+            out.append(("IV=timestamp补零", padded))
+        }
+        if let buy = params["buy_key"] {
+            out.append(("IV=md5(buy_key)", md5(Array(buy.utf8))))
+            out.append(("IV=buy_key前16", Array(buy.utf8.prefix(16))))
+        }
+        if let token = params["token"] {
+            out.append(("IV=md5(token)", md5(Array(token.utf8))))
+        }
+        return out
+    }
+
+    private static func decryptAttempts(sample: [UInt8], key: [UInt8],
+                                        ivs: [(String, [UInt8])])
         -> [(mode: String, plain: [UInt8])] {
         var out: [(String, [UInt8])] = []
         if key.count == 16 || key.count == 24 || key.count == 32 {
@@ -569,9 +642,11 @@ final class ManuscriptProbeRunner {
                                iv: [UInt8](repeating: 0, count: 16)) {
                 out.append(("AES-ECB", p))
             }
-            if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmAES),
-                               options: 0, key: key, iv: [UInt8](repeating: 0, count: 16)) {
-                out.append(("AES-CBC/IV0", p))
+            for (ivName, iv) in ivs where iv.count == 16 {
+                if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmAES),
+                                   options: 0, key: key, iv: iv) {
+                    out.append(("AES-CBC/\(ivName)", p))
+                }
             }
             if key.count == 16,
                let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmAES),
@@ -599,6 +674,9 @@ final class ManuscriptProbeRunner {
                 out.append(("3DES-ECB", p))
             }
         }
+        if key.count == 16 {
+            out.append(("XTEA-ECB", xteaDecrypt(sample, key: key)))
+        }
         if let p = ccCrypt(sample, algorithm: CCAlgorithm(kCCAlgorithmRC4),
                            options: 0, key: key,
                            iv: [UInt8](repeating: 0, count: 16)) {
@@ -611,10 +689,43 @@ final class ManuscriptProbeRunner {
         return out
     }
 
+    /// XTEA decryption (64-bit blocks, 128-bit key, 32
+    /// rounds, big-endian words) — the ciphertext's 8-byte
+    /// repeat alignment fits an 8-byte block cipher.
+    private static func xteaDecrypt(_ data: [UInt8], key: [UInt8]) -> [UInt8] {
+        func word(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
+            (UInt32(bytes[offset]) << 24) | (UInt32(bytes[offset + 1]) << 16)
+                | (UInt32(bytes[offset + 2]) << 8) | UInt32(bytes[offset + 3])
+        }
+        let k = (0..<4).map { word(key, $0 * 4) }
+        var out: [UInt8] = []
+        var i = 0
+        while i + 8 <= data.count {
+            var v0 = word(data, i)
+            var v1 = word(data, i + 4)
+            var sum: UInt32 = 0xC6EF3720
+            let delta: UInt32 = 0x9E3779B9
+            for _ in 0..<32 {
+                v1 &-= ((v0 << 4) ^ (v0 >> 5)) &+ v0 ^ (sum &+ k[Int((sum >> 11) & 3)])
+                sum &-= delta
+                v0 &-= ((v1 << 4) ^ (v1 >> 5)) &+ v1 ^ (sum &+ k[Int(sum & 3)])
+            }
+            for v in [v0, v1] {
+                out.append(UInt8((v >> 24) & 0xFF))
+                out.append(UInt8((v >> 16) & 0xFF))
+                out.append(UInt8((v >> 8) & 0xFF))
+                out.append(UInt8(v & 0xFF))
+            }
+            i += 8
+        }
+        return out
+    }
+
     private static func fullDecrypt(cipher: [UInt8], winnerName: String,
-                                    keys: [(String, [UInt8])]) -> [UInt8]? {
+                                    keys: [(String, [UInt8])],
+                                    ivs: [(String, [UInt8])]) -> [UInt8]? {
         for (keyName, key) in keys {
-            for attempt in decryptAttempts(sample: cipher, key: key)
+            for attempt in decryptAttempts(sample: cipher, key: key, ivs: ivs)
             where "\(keyName) + \(attempt.mode)" == winnerName {
                 return stripPKCS7(attempt.plain)
             }
@@ -644,6 +755,17 @@ final class ManuscriptProbeRunner {
         let control = sample.filter { $0 < 0x20 && $0 != 0x0A && $0 != 0x0D && $0 != 0x09 }.count
         var score = 1 - Double(replacements) / Double(total) - Double(control) / Double(sample.count)
         if decoded.contains("{") || decoded.contains("[") { score += 0.05 }
+        // UTF-16LE plaintext (batch 52): CJK-heavy decode
+        // counts as text too.
+        if sample.count >= 64 {
+            let utf16 = String(decoding: sample, as: UTF16.self)
+            let scalars = Array(utf16.unicodeScalars)
+            if scalars.count > 32 {
+                let cjk = scalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
+                let ratio = Double(cjk) / Double(scalars.count)
+                if ratio > 0.5 { score = max(score, 0.95) }
+            }
+        }
         return min(max(score, 0), 1)
     }
 
@@ -667,6 +789,18 @@ final class ManuscriptProbeRunner {
 
     private static func md5Hex(_ string: String) -> String {
         md5(Array(string.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func sha256(_ bytes: [UInt8]) -> [UInt8] {
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        _ = CC_SHA256(bytes, CC_LONG(bytes.count), &digest)
+        return digest
+    }
+
+    private static func sha1(_ bytes: [UInt8]) -> [UInt8] {
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
+        _ = CC_SHA1(bytes, CC_LONG(bytes.count), &digest)
+        return digest
     }
 
     private static func hexDecode(_ hex: String) -> [UInt8]? {
