@@ -757,8 +757,8 @@ final class ManuscriptProbeRunner {
         if decoded.contains("{") || decoded.contains("[") { score += 0.05 }
         // UTF-16LE plaintext (batch 52): CJK-heavy decode
         // counts as text too.
-        if sample.count >= 64 {
-            let utf16 = String(decoding: sample, as: UTF16.self)
+        if sample.count >= 64,
+           let utf16 = String(bytes: sample, encoding: .utf16LittleEndian) {
             let scalars = Array(utf16.unicodeScalars)
             if scalars.count > 32 {
                 let cjk = scalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
