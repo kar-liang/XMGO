@@ -36,15 +36,20 @@ import SwiftUI
 // (item 4) brings a smaller account entry back to HomeView's
 // fixed header capsule (28pt avatar + now-playing waveform),
 // with its own login/account sheets and refreshProfile nudge;
-// LibraryView's 44pt entry stays as it is.
+// LibraryView's 44pt entry stays as it is. Batch 36 supersedes
+// the capsule: Home now uses the shared AccountAvatarButton
+// (44pt, same slot as 我的 / 历史), the waveform entry is gone
+// (mini player + now-playing row already open the player), and
+// the sheets + profile nudge live inside the button.
 //
 // Batch 27 (item 4): MeloX-style pinned header. The home page
 // used to be a NavigationStack large title, which collapses on
 // scroll; MeloX's title, section picker and top-right capsule
 // stay fixed while only the feed scrolls. The system navigation
 // bar is now hidden on this root and the header is an in-flow
-// VStack above the ScrollView (capsule row + large "首页" title),
-// so it can never collapse. The single-segment "推荐" bar that
+// VStack above the ScrollView (44pt bar row + large "首页"
+// title), so it can never collapse. (Batch 36: the bar row's
+// glass capsule became the shared 44pt account avatar button.) The single-segment "推荐" bar that
 // shipped with it was removed 2026-12-10 at Yuan's request —
 // a switcher with one segment looked wrong and there is nothing
 // to switch to (feed is recommendation-only, batch 8).
@@ -217,9 +222,6 @@ struct HomeView: View {
     @Environment(PlayerEngine.self) private var engine
     @EnvironmentObject private var accountStore: AccountStore
 
-    @State private var showLogin = false
-    @State private var showAccount = false
-
     private var feed: HomeFeedStore { services.homeFeed }
 
     var body: some View {
@@ -261,26 +263,12 @@ struct HomeView: View {
             // brings its own bar back (it sets its own title,
             // display mode and toolbar).
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showLogin) {
-                LoginView(store: accountStore)
-            }
-            .sheet(isPresented: $showAccount) {
-                AccountView()
-            }
             // Batch 14: no login-change reload handler anymore —
             // loadIfNeeded itself notices the identity change when
             // the view next appears, and does nothing otherwise.
+            // (Batch 36: the account/login sheets and the
+            // refreshProfile nudge moved into AccountAvatarButton.)
             .task { await feed.loadIfNeeded(services: services) }
-            // Batch 27 (item 4): the header capsule shows the
-            // avatar, so nudge the profile fetch here too (the
-            // same no-op-when-loaded call LibraryView makes) —
-            // the user may never open 我的, and the header would
-            // otherwise stay on the generic icon.
-            .task {
-                if accountStore.isLoggedIn, accountStore.profile == nil {
-                    await accountStore.refreshProfile()
-                }
-            }
         }
     }
 
@@ -288,18 +276,21 @@ struct HomeView: View {
 
     /// MeloX-style pinned header: it sits outside the ScrollView,
     /// so it never moves while the feed scrolls underneath it.
-    /// Top to bottom: the toolbar-capsule row (now-playing
-    /// waveform + account avatar) and the large "首页" title.
-    /// The whole header is opaque
+    /// Top to bottom: the 44pt bar row (shared account avatar
+    /// button at the trailing edge, batch 36) and the large
+    /// "首页" title. The whole header is opaque
     /// (.background) so scrolling content is clipped at its
     /// bottom edge, like MeloX's. The title is a plain
     /// large-title Text — exactly what the system large title
     /// renders — but as an in-flow view it can never collapse.
+    /// The bar row is the same 44pt slot the 我的 / 历史 overlays
+    /// centre their avatar in, so the button sits at the
+    /// identical position on all three tab roots.
     private var fixedHeader: some View {
         VStack(spacing: 0) {
             HStack {
                 Spacer(minLength: 0)
-                headerCapsule
+                AccountAvatarButton()
             }
             .frame(height: 44)
             .padding(.trailing, 16)
@@ -313,73 +304,6 @@ struct HomeView: View {
             .padding(.horizontal, 16)
         }
         .background(.background)
-    }
-
-    /// Top-right capsule (MeloX's toolbar capsule): a now-playing
-    /// waveform entry plus the account avatar. The waveform only
-    /// appears while something is loaded (same condition as the
-    /// mini player) and opens the player, exactly like tapping
-    /// the now-playing row. The avatar reuses LibraryView's
-    /// account entry (photo when the profile has one, otherwise
-    /// the generic label) and opens the account / login sheet.
-    private var headerCapsule: some View {
-        HStack(spacing: 10) {
-            if engine.hasCurrentTrack {
-                Button {
-                    NotificationCenter.default.post(
-                        name: .xmgoOpenPlayer, object: nil)
-                } label: {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("打开播放器")
-            }
-            Button {
-                if accountStore.isLoggedIn {
-                    showAccount = true
-                } else {
-                    showLogin = true
-                }
-            } label: {
-                headerAvatarLabel
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                accountStore.isLoggedIn
-                    ? (accountStore.profile?.nickname ?? "账号")
-                    : "登录")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .glassEffect(.regular, in: .capsule)
-    }
-
-    /// Same branching as LibraryView's account entry, at 28pt
-    /// for the capsule: the user's round avatar once the profile
-    /// is in (theme ring, like 我的), otherwise the generic
-    /// label (nickname when logged in, "登录" when logged out).
-    @ViewBuilder
-    private var headerAvatarLabel: some View {
-        if accountStore.isLoggedIn,
-           let candidates = accountStore.profile?.avatarCandidates,
-           !candidates.isEmpty {
-            AvatarImageView(urls: candidates)
-                .frame(width: 28, height: 28)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(Color.accentColor, lineWidth: 1))
-                .contentShape(Circle())
-        } else {
-            Label(
-                accountStore.isLoggedIn
-                    ? (accountStore.profile?.nickname ?? "已登录")
-                    : "登录",
-                systemImage: accountStore.isLoggedIn
-                    ? "person.crop.circle.fill" : "person.crop.circle")
-                .font(.subheadline)
-                .lineLimit(1)
-        }
     }
 
     // MARK: Now playing row (batch 16)

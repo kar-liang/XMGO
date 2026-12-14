@@ -50,26 +50,40 @@ struct HistoryView: View {
     private var isEmpty: Bool { store.isEmpty(segment: 1) }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if !accountStore.isLoggedIn {
-                    loginGuide
-                } else {
-                    content
+        GeometryReader { proxy in
+            NavigationStack {
+                Group {
+                    if !accountStore.isLoggedIn {
+                        loginGuide
+                    } else {
+                        content
+                    }
                 }
-            }
-            .navigationTitle("历史")
-            .sheet(isPresented: $showLogin) {
-                LoginView(store: accountStore)
-            }
-            .task(id: accountStore.isLoggedIn) {
-                if accountStore.isLoggedIn {
-                    await ensureLoaded()
+                .navigationTitle("历史")
+                .sheet(isPresented: $showLogin) {
+                    LoginView(store: accountStore)
                 }
-            }
-            .onAppear {
-                if accountStore.isLoggedIn {
-                    Task { await ensureLoaded() }
+                .task(id: accountStore.isLoggedIn) {
+                    if accountStore.isLoggedIn {
+                        await ensureLoaded()
+                    }
+                }
+                .onAppear {
+                    if accountStore.isLoggedIn {
+                        Task { await ensureLoaded() }
+                    }
+                }
+                // Batch 36: same account avatar button, same
+                // top-right slot as 我的 (trailing 16pt, centred
+                // in the 44pt bar row under the status bar) —
+                // plain overlay on the NavigationStack, not a
+                // ToolbarItem, for the batch-23 capsule reason.
+                // This view keeps its own login sheet for the
+                // login guide's 去登录 button.
+                .overlay(alignment: .topTrailing) {
+                    AccountAvatarButton()
+                        .padding(.trailing, 16)
+                        .padding(.top, proxy.safeAreaInsets.top)
                 }
             }
         }

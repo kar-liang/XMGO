@@ -327,7 +327,6 @@ struct LibraryView: View {
 
     @State private var segment = 0
     @State private var showLogin = false
-    @State private var showAccount = false
 
     private var store: LibraryStore { services.library }
     private var currentIsEmpty: Bool { store.isEmpty(segment: segment) }
@@ -345,9 +344,6 @@ struct LibraryView: View {
                 .navigationTitle("我的")
                 .sheet(isPresented: $showLogin) {
                     LoginView(store: accountStore)
-                }
-                .sheet(isPresented: $showAccount) {
-                    AccountView()
                 }
                 .task(id: accountStore.isLoggedIn) {
                     if accountStore.isLoggedIn {
@@ -388,24 +384,15 @@ struct LibraryView: View {
             // stays put when the large title collapses on scroll,
             // exactly like a toolbar item would — and it sits
             // above the large title / segmented picker, never
-            // covering them.
+            // covering them. Batch 36: the button itself is the
+            // shared AccountAvatarButton (same component, same
+            // slot on 首页 / 历史 / 我的); this view keeps only
+            // the overlay positioning and its own login sheet for
+            // the login guide's 去登录 button.
             .overlay(alignment: .topTrailing) {
-                Button {
-                    if accountStore.isLoggedIn {
-                        showAccount = true
-                    } else {
-                        showLogin = true
-                    }
-                } label: {
-                    accountButtonLabel
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(
-                    accountStore.isLoggedIn
-                        ? (accountStore.profile?.nickname ?? "账号")
-                        : "登录")
-                .padding(.trailing, 16)
-                .padding(.top, proxy.safeAreaInsets.top)
+                AccountAvatarButton()
+                    .padding(.trailing, 16)
+                    .padding(.top, proxy.safeAreaInsets.top)
             }
         }
     }
@@ -417,38 +404,6 @@ struct LibraryView: View {
     /// in batch 21.)
     private func ensureLoaded() async {
         await store.loadIfNeeded(segment: segment, services: services)
-    }
-
-    /// Account entry (batch 15 on HomeView, moved here in batch 21,
-    /// out of the toolbar in batch 23): once the profile has been
-    /// fetched and carries avatar candidates, the entry is the user's
-    /// own round avatar at 44pt. Batch 23: the button is a plain
-    /// overlay on the NavigationStack, not a ToolbarItem, so no
-    /// glass capsule exists anywhere near it — the 44x44 circle
-    /// below IS the button. .contentShape(Circle()) rides on the
-    /// avatar itself (not the Button) so the tap target is circular
-    /// here, while the logged-out / no-avatar text label keeps its
-    /// natural rectangular hit area. Before that — logged out, or
-    /// logged in with no profile / no avatar on the account — it
-    /// keeps the generic person-symbol label.
-    @ViewBuilder
-    private var accountButtonLabel: some View {
-        if accountStore.isLoggedIn,
-           let candidates = accountStore.profile?.avatarCandidates,
-           !candidates.isEmpty {
-            AvatarImageView(urls: candidates)
-                .frame(width: 44, height: 44)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(Color.accentColor, lineWidth: 1))
-                .contentShape(Circle())
-        } else {
-            Label(
-                accountStore.isLoggedIn
-                    ? (accountStore.profile?.nickname ?? "已登录")
-                    : "登录",
-                systemImage: accountStore.isLoggedIn
-                    ? "person.crop.circle.fill" : "person.crop.circle")
-        }
     }
 
     private var loginGuide: some View {

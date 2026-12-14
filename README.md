@@ -678,9 +678,26 @@ Yuan 2026-12-10 14:24 真机确认：**六项全部生效**（底栏头像全彩
 - [ ] 保留期：3 天前的日志文件被清理（改系统日期或等 3 天后看）；缓存清理（图片/数据）不删日志。
 - [ ] 深色模式：日志页在深色下文字与背景正常，错误红字可读。
 
-## 第三十四批（本地已改，待 Yuan 说编，出包时升 0.6.3）：评论页关闭钮深色修复 + 许可证文案重写（Yuan 2026-12-14 14:41，附两张截图）
+## 第三十四批（原 0.6.3，构建三次均因 runner 容量被取消未出包，2026-12-14 15:56 Yuan 定并入 0.6.4 一起编）：评论页关闭钮深色修复 + 许可证文案重写（Yuan 2026-12-14 14:41，附两张截图；14:48 说「编新版本吧」）
 
 - 评论页右上关闭钮深色下显示不正常：CommentsHeader 的圆形按钮底色写死 Color.white（0.6.0 只改了卡片底色、漏了这个圆盘），深色下白圆盘 + 浅灰 ✕ 几乎看不见。改用语义色 tertiarySystemFill（浅色浅灰、深色深灰），✕ 仍 .secondary；返回 chevron 同一按钮一并受益。全仓 Color.white 只此一处（播放页/专辑页的白字在深色氛围背景上，不动）。
 - 许可证文案太口语（Yuan 原话）：LicenseView 四段重写为正式许可声明口径——衍生关系与 AGPL-3.0-or-later 发布、复制/分发/修改须遵守条款（分发含 IPA 须附源码、保留版权与许可证文本、修改版同许可证、网络服务亦须提供源码）、原项目与重写关系、按现状提供不附担保。链接文案改「GNU Affero 通用公共许可证第 3 版全文」。
 - 顺带补齐仓库 LICENSE：根目录新增 LICENSE（AGPL-3.0 全文，取自 upstream-ref 同一份），LicenseView 链接由上游仓库改回本仓库 swiftui-rewrite 分支。LICENSE 随下一批推送一并上远程。
 - 待真机验证：深色下评论页右上 ✕ 与回复页返回钮清晰可辨；许可证页新文案显示正常、链接打开本仓库 LICENSE。
+
+## 第三十五批（0.6.4 出包，Yuan 2026-12-14 15:56 定与第三十四、三十六批一起编）：检查更新完整版——检测 + App 内下载（Yuan 2026-12-14 14:56 提出、14:57 定完整版）
+
+- 边界先说清：iOS 不允许自签 App 静默安装新版，功能做成半自动——App 负责查新版、下载 IPA、弹分享面板交签名工具，最后签名安装仍经 LcSign。Yuan 常年挂节点，GitHub 访问不用操心。
+- 新建 Sources/UpdateChecker.swift：UpdateStore（@MainActor @Observable，XMGOApp 创建注入，模式同 ThemeStore）。查 api.github.com/repos/kar-liang/XMGO/releases/latest，解析 tag（v<版本>-<构建号>）与 Bundle 版本比对；API 被限流（403/429，共享节点出口可能撞 60 次/小时配额）时回退到 github.com/releases/latest 重定向取 tag、按固定模式拼 IPA 直链（少发布时间与大小，其余齐全；回退路线已 curl 实测 302 → tag 页）。启动静默查一次、6 小时节流、失败静默；上次结果落 UserDefaults，冷启动账号行先按旧结果标「有新版」。下载走 URLSessionDownloadDelegate 带进度、可取消，落临时目录 XMGO-<版本>-<构建号>.ipa。日志不记更新事件（0.6.2 日志范围只记播放，不扩）。
+- 新建 Sources/UpdateView.swift：当前/最新版本与发布时间卡片；状态区（检查中/已是最新/失败重试/有新版下载按钮带大小/下载进度与取消/完成「用签名工具打开」弹系统分享面板/失败重下）；更新说明有才显示（CI 现在不写 body，暂空）；页脚说明半自动边界 + Release 页链接兜底。
+- AccountView 关于组在版本与许可证之间加「检查更新」行（arrow.down.circle），右侧状态：检查中…/有新版 X（主题色）/已是最新。
+- 待真机验证：装 0.6.4 后把版本故意看低一档不可行，改法——发 0.6.5 时用 0.6.4 实测全流程：启动后账号行出现「有新版」、进页下载进度正常、分享面板能选 LcSign 打开并签名安装成功、覆盖后账号与数据保留；手动检查在已是最新时显示正确；断网手动检查报错可重试。
+
+## 第三十六批（0.6.4 出包，Yuan 2026-12-14 15:56 定与第三十四、三十五批一起编）：三页统一右上角头像按钮（Yuan 2026-12-14 15:03，附首页/我的截图）
+
+- 要求：首页右上角玻璃胶囊（声波钮 + 28pt 头像）删掉，换成「我的」右上角那种 44pt 头像、位置一致；历史页也加上。
+- 新建 Sources/AccountAvatarButton.swift：共享组件，自带账号/登录两个 sheet 与 refreshProfile 补拉；标签逻辑与原 LibraryView 一致（有头像候选显示 44pt 圆头像 + 主题色 1pt 圈，否则通用人物标签，标签也撑满 44pt 高保证槽位不移）。
+- 首页：fixedHeader 的胶囊行换成 AccountAvatarButton（44pt 行、trailing 16，与我的 overlay 的 44pt 栏位同一位置）；删 headerCapsule/headerAvatarLabel 与 HomeView 自有的 showAccount/showLogin 及两个 sheet。声波钮的「打开播放器」由 MiniPlayer 与正在播放行覆盖，无功能损失。
+- 我的：overlay 定位代码不动，按钮换成共享组件；删 showAccount 与其 sheet、删 accountButtonLabel；loginGuide 的「去登录」保留本页 showLogin。
+- 历史：NavigationStack 外包 GeometryReader + 与我的完全相同的 overlay（trailing 16、top = safeAreaInsets.top），放共享组件；本页 showLogin 保留给 loginGuide。
+- 待真机验证：三页头像位置像素级一致（切换 Tab 时头像不动）；三页点头像都开账号页、未登录开登录页；首页胶囊与声波钮消失、MiniPlayer 点开播放页正常；历史页大标题折叠时头像位置不动。

@@ -43,9 +43,12 @@ struct XMGOApp: App {
     /// Created in init() like RootTabView's stores — a @MainActor
     /// store must not be built in a property default expression.
     @State private var themeStore: ThemeStore
+    /// Batch 35: GitHub release update checks, same creation pattern.
+    @State private var updateStore: UpdateStore
 
     init() {
         _themeStore = State(initialValue: ThemeStore())
+        _updateStore = State(initialValue: UpdateStore())
         // Batch 33: prune playback-log files older than 3 days.
         AppLog.startUp()
     }
@@ -61,11 +64,14 @@ struct XMGOApp: App {
                 }
             }
             .environment(themeStore)
+            .environment(updateStore)
             .onOpenURL { url in
                 guard url.scheme == "xmgo", url.host == "player" else { return }
                 NotificationCenter.default.post(name: .xmgoOpenPlayer, object: nil)
             }
             .task {
+                // Batch 35: silent, throttled update check on launch.
+                updateStore.checkIfNeeded()
                 try? await Task.sleep(for: .seconds(1.0))
                 // Batch 22: MeloX has no splash fade; normalised
                 // into its interface family (.smooth 0.34, the

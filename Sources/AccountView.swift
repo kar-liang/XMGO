@@ -24,6 +24,7 @@ struct AccountView: View {
     @Environment(AppServices.self) private var services
     @EnvironmentObject private var accountStore: AccountStore
     @Environment(ThemeStore.self) private var themeStore
+    @Environment(UpdateStore.self) private var updateStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var loggingOut = false
@@ -276,6 +277,31 @@ struct AccountView: View {
                 Divider().padding(.leading, 56)
 
                 NavigationLink {
+                    UpdateView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 28)
+                        Text("检查更新")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        updateStatusText
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 56)
+
+                NavigationLink {
                     LicenseView()
                 } label: {
                     settingsRow(icon: "doc.text", title: "许可证",
@@ -294,6 +320,28 @@ struct AccountView: View {
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground), in:
                             RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+
+    /// Right-hand status on the 检查更新 row (batch 35): flags a
+    /// pending update in the accent colour, stays quiet otherwise.
+    @ViewBuilder
+    private var updateStatusText: some View {
+        switch updateStore.phase {
+        case .checking:
+            Text("检查中…")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        case .available(let release):
+            Text("有新版 \(release.version)")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+        case .upToDate:
+            Text("已是最新")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        case .idle, .failed:
+            EmptyView()
         }
     }
 
