@@ -44,9 +44,7 @@ import SwiftUI
 // supersedes batch 36/38: three pages never landed the avatar
 // at the identical spot on device, so Yuan dropped the Home
 // and History avatars entirely — the account entry lives
-// only on 我的 (LibraryView's overlay + AccountAvatarButton),
-// and Home's header keeps just the empty 44pt bar row so the
-// title height matches the other tabs.
+// only on 我的 (LibraryView's overlay + AccountAvatarButton).
 //
 // Batch 27 (item 4): MeloX-style pinned header. The home page
 // used to be a NavigationStack large title, which collapses on
@@ -59,6 +57,15 @@ import SwiftUI
 // shipped with it was removed 2026-12-10 at Yuan's request —
 // a switcher with one segment looked wrong and there is nothing
 // to switch to (feed is recommendation-only, batch 8).
+// Batch 40 supersedes batch 27: the custom header is gone and
+// Home is back on the system navigation bar. On device the
+// custom header read as a solid block next to the other tabs'
+// frosted-glass bars, and its hand-placed title sat ~15pt
+// higher than the system large titles (Yuan's 0.6.6
+// screenshots). The pinned-title behavior batch 27 wanted
+// turned out to matter less than the three tab roots looking
+// like one app; the title now collapses on scroll exactly
+// like 历史 / 我的.
 //
 // Batch 16 (0.4.3): a "now playing" row sits at the top of the feed,
 // above the first section, whenever the engine has a current track:
@@ -232,43 +239,45 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                fixedHeader
-                Group {
-                    if let content = feed.content {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 28) {
-                                if let track = engine.currentTrack {
-                                    nowPlayingRow(track)
-                                }
-                                ForEach(Array(content.sections.enumerated()),
-                                        id: \.offset) { _, section in
-                                    sectionBlock(section)
-                                }
+            Group {
+                if let content = feed.content {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 28) {
+                            if let track = engine.currentTrack {
+                                nowPlayingRow(track)
                             }
-                            .padding(.vertical, 16)
+                            ForEach(Array(content.sections.enumerated()),
+                                    id: \.offset) { _, section in
+                                sectionBlock(section)
+                            }
                         }
-                        .refreshable { await feed.refresh(services: services) }
-                    } else if feed.isLoading {
-                        ProgressView("加载中…")
-                    } else if let errorText = feed.errorText {
-                        ErrorRetryView(message: errorText) {
-                            Task { await feed.loadIfNeeded(services: services) }
-                        }
-                    } else {
-                        ProgressView("加载中…")
+                        .padding(.vertical, 16)
                     }
+                    .refreshable { await feed.refresh(services: services) }
+                } else if feed.isLoading {
+                    ProgressView("加载中…")
+                } else if let errorText = feed.errorText {
+                    ErrorRetryView(message: errorText) {
+                        Task { await feed.loadIfNeeded(services: services) }
+                    }
+                } else {
+                    ProgressView("加载中…")
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // Batch 27 (item 4): the system navigation bar is
-            // hidden on the home root — the fixed header below
-            // (capsule row + large title + single-segment bar)
-            // replaces it, MeloX style, so scrolling can never
-            // collapse the title. AlbumView pushed from here
-            // brings its own bar back (it sets its own title,
-            // display mode and toolbar).
-            .toolbar(.hidden, for: .navigationBar)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Batch 40: Home uses the system navigation bar
+            // like 历史 / 我的 (batch 27's custom opaque
+            // fixed header is gone). Yuan's 0.6.6 device
+            // screenshots showed the mismatch plainly: the
+            // system bar is frosted glass with content
+            // scrolling under it, the custom header was a
+            // solid block clipping content at its edge, and
+            // the hand-placed large title sat ~15pt higher
+            // than the system large titles on the other
+            // tabs. The system bar makes material, title
+            // height and scroll-collapse identical across
+            // all three tab roots by construction.
+            .navigationTitle("首页")
             // Batch 14: no login-change reload handler anymore —
             // loadIfNeeded itself notices the identity change when
             // the view next appears, and does nothing otherwise.
@@ -276,36 +285,6 @@ struct HomeView: View {
             // refreshProfile nudge moved into AccountAvatarButton.)
             .task { await feed.loadIfNeeded(services: services) }
         }
-    }
-
-    // MARK: Fixed header (batch 27, item 4)
-
-    /// MeloX-style pinned header: it sits outside the ScrollView,
-    /// so it never moves while the feed scrolls underneath it.
-    /// Top to bottom: an empty 44pt bar row (keeps the title at
-    /// the same height as the system large titles on 历史 /
-    /// 我的； the account avatar button that floated here in
-    /// batches 36-38 was removed in batch 39 — Yuan decided
-    /// the avatar lives only on 我的） and the large "首页"
-    /// title. The whole header is opaque (.background) so
-    /// scrolling content is clipped at its bottom edge, like
-    /// MeloX's. The title is a plain large-title Text —
-    /// exactly what the system large title renders — but as an
-    /// in-flow view it can never collapse.
-    private var fixedHeader: some View {
-        VStack(spacing: 0) {
-            Color.clear
-                .frame(height: 44)
-
-            HStack {
-                Text("首页")
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-        }
-        .background(.background)
     }
 
     // MARK: Now playing row (batch 16)
