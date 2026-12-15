@@ -1,20 +1,25 @@
 import SwiftUI
 
-// MARK: - AI manuscript sheet (batch 46)
+// MARK: - AI manuscript pane (batch 46; in-player layer batch 65)
 //
 // Shows the official AI manuscript for the playing track
 // (ManuscriptService: baseInfo playAIDocUrl → CDN txt →
 // tolerant parse). Timed content highlights the line at the
 // playback position and seeks on tap; untimed content falls
-// back to plain paragraphs. When playback auto-advances to
-// the next track the sheet follows and reloads.
+// back to plain paragraphs. Batch 65: the pane lives inside
+// the player page as a resident cover-zone layer (like the
+// queue), white-on-dark over the player backdrop; it only
+// fetches while active (first open / track change while
+// open), so merely opening the player costs no manuscript
+// request. When playback auto-advances to the next track
+// the pane follows and reloads.
 
-struct ManuscriptView: View {
+struct ManuscriptPane: View {
     let track: Track
+    let active: Bool
 
     @Environment(AppServices.self) private var services
     @Environment(PlayerEngine.self) private var engine
-    @Environment(\.dismiss) private var dismiss
 
     private enum Phase {
         case loading
@@ -26,35 +31,36 @@ struct ManuscriptView: View {
     @State private var phase: Phase = .loading
     @State private var currentTrack: Track
     @State private var reloadToken = 0
+    /// Track number the current phase was loaded for; a
+    /// mismatch while inactive just marks the pane stale
+    /// until it is opened again.
+    @State private var loadedFor: String?
 
-    init(track: Track) {
+    init(track: Track, active: Bool) {
         self.track = track
+        self.active = active
         _currentTrack = State(initialValue: track)
     }
 
     var body: some View {
-        NavigationStack {
-            content
-                .navigationTitle("文稿")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { dismiss() }
-                    }
-                }
-        }
-        .xmgoAppearance()
-        .task(id: reloadToken) {
-            await load()
-        }
-        .onChange(of: engine.currentTrack?.id) { _, _ in
-            // Playback moved on: follow it so the highlight
-            // never points at the previous track's lines.
-            if let next = engine.currentTrack, next.number != currentTrack.number {
-                currentTrack = next
-                reloadToken += 1
+        content
+            .task(id: reloadToken) {
+                guard active, loadedFor != currentTrack.number else { return }
+                await load()
             }
-        }
+            .onChange(of: active) { _, isActive in
+                if isActive, loadedFor != currentTrack.number {
+                    reloadToken += 1
+                }
+            }
+            .onChange(of: engine.currentTrack?.id) { _, _ in
+                // Playback moved on: follow it so the highlight
+                // never points at the previous track's lines.
+                if let next = engine.currentTrack, next.number != currentTrack.number {
+                    currentTrack = next
+                    if active { reloadToken += 1 }
+                }
+            }
     }
 
     @ViewBuilder
@@ -63,16 +69,22 @@ struct ManuscriptView: View {
         case .loading:
             VStack(spacing: 12) {
                 ProgressView()
+                    .tint(.white)
                 Text("正在加载文稿…")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.6))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .none:
-            ContentUnavailableView(
-                "这集暂无 AI 文稿",
-                systemImage: "doc.text",
-                description: Text("官方还没有为这一集生成 AI 文稿。"))
+            VStack(spacing: 12) {
+                Image(systemName: "doc.text")
+                    .font(.title2)
+                    .foregroundStyle(.white.opacity(0.5))
+                Text("这集暂无 AI 文稿")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle")
@@ -80,17 +92,21 @@ struct ManuscriptView: View {
                     .foregroundStyle(.orange)
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
-                Button("重试") { reloadToken += 1 }
-                    .buttonStyle(.glassProminent)
+                Button("重试") {
+                    loadedFor = nil
+                    reloadToken += 1
+                }
+                .buttonStyle(.glassProminent)
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded(let manuscript):
             if manuscript.timed {
                 TimedManuscriptList(lines: manuscript.lines,
-                                    trackNumber: currentTrack.number)
+                                    trackNumber: currentTrack.number,
+                                    active: active)
             } else {
                 untimedList(manuscript)
             }
@@ -102,10 +118,11 @@ struct ManuscriptView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 Text("未识别到时间轴，显示原文")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.5))
                 ForEach(Array(manuscript.lines.enumerated()), id: \.offset) { _, line in
                     Text(line.text)
                         .font(.body)
+                        .foregroundStyle(.white.opacity(0.85))
                         .lineSpacing(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -116,23 +133,28 @@ struct ManuscriptView: View {
 
     private func load() async {
         phase = .loading
+        let target = currentTrack.number
         do {
             let content = try await ManuscriptService.fetchManuscript(
-                trackId: currentTrack.number, services: services)
+                trackId: target, services: services)
             if Task.isCancelled { return }
             phase = content.map(Phase.loaded) ?? .none
+            loadedFor = target
         } catch let error as ManuscriptServiceError {
             if Task.isCancelled { return }
             switch error {
             case .downloadFailed(let message):
                 phase = .failed(message)
             }
+            loadedFor = target
         } catch let error as XmlyException {
             if Task.isCancelled { return }
             phase = .failed(error.message)
+            loadedFor = target
         } catch {
             if Task.isCancelled { return }
             phase = .failed("文稿加载失败，请重试")
+            loadedFor = target
         }
     }
 }
@@ -144,6 +166,10 @@ struct ManuscriptView: View {
 private struct TimedManuscriptList: View {
     let lines: [TimedLine]
     let trackNumber: String
+    /// Batch 65: the list is resident inside the player;
+    /// re-centre on the current line each time the pane
+    /// opens (onAppear only fires once).
+    let active: Bool
 
     @Environment(PlayerEngine.self) private var engine
 
@@ -168,13 +194,13 @@ private struct TimedManuscriptList: View {
     /// words full-strength, the word being spoken bold,
     /// upcoming words dimmed. Neighbour lines fade and blur
     /// by distance from the current line, Apple-Music
-    /// style. The timestamp column and accent background
-    /// of the batch-54 list are gone; tap-to-seek and
+    /// style. Batch 65 moved it into the player: white
+    /// palette over the dark backdrop. Tap-to-seek and
     /// auto-centring stay.
     private func lineText(_ line: TimedLine, isCurrent: Bool) -> Text {
         guard isCurrent, !line.words.isEmpty else {
             return Text(line.text)
-                .foregroundStyle(isCurrent ? .primary : .secondary)
+                .foregroundStyle(.white)
                 .fontWeight(isCurrent ? .bold : .semibold)
         }
         let position = engine.position
@@ -184,7 +210,7 @@ private struct TimedManuscriptList: View {
             let spoken = position >= word.end
             result = result + Text(word.text)
                 .foregroundStyle(
-                    Color.primary.opacity(active ? 1 : (spoken ? 0.92 : 0.42)))
+                    Color.white.opacity(active ? 1 : (spoken ? 0.92 : 0.42)))
                 .fontWeight(active ? .bold : .semibold)
         }
         return result
@@ -241,6 +267,11 @@ private struct TimedManuscriptList: View {
                     withAnimation(.easeInOut(duration: 0.3)) {
                         proxy.scrollTo(index, anchor: .center)
                     }
+                }
+            }
+            .onChange(of: active) { _, isActive in
+                if isActive, currentIndex >= 0 {
+                    proxy.scrollTo(currentIndex, anchor: .center)
                 }
             }
             .onAppear {

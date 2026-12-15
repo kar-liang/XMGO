@@ -528,7 +528,11 @@ struct PlayerView: View {
 
     @State private var panel: Panel?
     @State private var showComments = false
-    /// Batch 46: the AI manuscript sheet (bottom row 文稿 button).
+    /// Batch 46: AI manuscript. Batch 65: no longer a sheet —
+    /// the manuscript is a resident layer in the cover zone
+    /// (same logic as the queue): the flying cover morphs to
+    /// a small header thumbnail and the lyrics-style lines
+    /// fill the zone, controls untouched (Yuan, 2026-12-15).
     @State private var showManuscript = false
     /// Queue shown by switching the cover zone in place (batch 11:
     /// sheet-less; batch 23: matched-geometry morph into the
@@ -548,6 +552,9 @@ struct PlayerView: View {
     @State private var showQueue = false
     @State private var bigFullFrame = CGRect.zero
     @State private var thumbFrame = CGRect.zero
+    /// Batch 65: the manuscript header's thumbnail slot,
+    /// measured like the queue's thumbFrame.
+    @State private var manuscriptThumbFrame = CGRect.zero
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var extractor = CoverColorExtractor()
@@ -587,13 +594,6 @@ struct PlayerView: View {
                         NavigationStack {
                             TrackCommentsView(track: track)
                         }
-                    }
-                }
-                // Batch 46: AI manuscript sheet; it carries its
-                // own NavigationStack and follows track changes.
-                .sheet(isPresented: $showManuscript) {
-                    if let track = engine.currentTrack {
-                        ManuscriptView(track: track)
                     }
                 }
                 .onAppear {
@@ -832,13 +832,30 @@ struct PlayerView: View {
                                value: showQueue)
                     .allowsHitTesting(showQueue)
                     .accessibilityHidden(!showQueue)
+                // Manuscript layer (batch 65): resident and
+                // opacity-driven exactly like the queue layer;
+                // the flying cover lands on its header slot.
+                manuscriptLayer(track: track)
+                    .opacity(showManuscript ? 1 : 0)
+                    .animation(showManuscript ? Self.queueListEntrance
+                                              : Self.queueListExit,
+                               value: showManuscript)
+                    .allowsHitTesting(showManuscript)
+                    .accessibilityHidden(!showManuscript)
                 // The one flying cover (see flyingCover).
                 flyingCover(track: track, zoneWidth: width,
                             zoneHeight: height, side: side)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .coordinateSpace(name: Self.coverZoneSpace)
+            // Batch 65: in manuscript mode the title lives in
+            // the manuscript header (beside the small cover),
+            // so the shared title row fades out — its height
+            // stays, keeping the zone arithmetic unchanged.
             titleRow(track: track)
+                .opacity(showManuscript ? 0 : 1)
+                .animation(.easeInOut(duration: 0.25), value: showManuscript)
+                .allowsHitTesting(!showManuscript)
         }
         .frame(height: height)
     }
@@ -918,8 +935,12 @@ struct PlayerView: View {
                              zoneHeight: CGFloat, side: CGFloat) -> some View {
         let frame = currentCoverFrame(zoneWidth: zoneWidth,
                                       zoneHeight: zoneHeight, side: side)
+        // Batch 65: queue and manuscript are both "pane"
+        // modes — the cover sits small in a header slot with
+        // no shadow and no bounce in either.
+        let paneOpen = showQueue || showManuscript
         return coverArtwork(track: track, side: frame.width)
-            .scaleEffect(showQueue ? 1 : bounceScale)
+            .scaleEffect(paneOpen ? 1 : bounceScale)
             // MeloX (batch 21): the shadow follows play state —
             // deep while playing (0.34 / r26 / y15), soft while
             // paused (0.18 / r14 / y8) — crossfaded by the same
@@ -927,11 +948,11 @@ struct PlayerView: View {
             // Batch 24: it also fades to nothing while the queue
             // is open, so the morph carries no shadow.
             .shadow(color: .black.opacity(
-                        showQueue ? 0 : (engine.isPlaying ? 0.34 : 0.18)),
-                    radius: showQueue ? 0 : (engine.isPlaying ? 26 : 14),
-                    x: 0, y: showQueue ? 0 : (engine.isPlaying ? 15 : 8))
+                        paneOpen ? 0 : (engine.isPlaying ? 0.34 : 0.18)),
+                    radius: paneOpen ? 0 : (engine.isPlaying ? 26 : 14),
+                    x: 0, y: paneOpen ? 0 : (engine.isPlaying ? 15 : 8))
             .position(x: frame.midX, y: frame.midY)
-            .animation(Self.queueMorphAnimation, value: showQueue)
+            .animation(Self.queueMorphAnimation, value: paneOpen)
             .animation(.smooth(duration: 0.48), value: engine.isPlaying)
             .allowsHitTesting(false)
             .onAppear { coverScale = engine.isPlaying ? 1 : 0.74 }
@@ -950,6 +971,10 @@ struct PlayerView: View {
     /// fallbacks for the frames before the first measurement.
     private func currentCoverFrame(zoneWidth: CGFloat, zoneHeight: CGFloat,
                                    side: CGFloat) -> CGRect {
+        if showManuscript {
+            return manuscriptThumbFrame.width > 0 ? manuscriptThumbFrame
+                : CGRect(x: 0, y: 12, width: 56, height: 56)
+        }
         if showQueue {
             return thumbFrame.width > 0 ? thumbFrame
                 : CGRect(x: 0, y: 12, width: 72, height: 72)
@@ -965,7 +990,7 @@ struct PlayerView: View {
     /// MeloX bounce gate: the pop only runs on the artwork page
     /// while playing (never on the queue thumbnail).
     private var shouldBounce: Bool {
-        !showQueue && engine.isPlaying
+        !showQueue && !showManuscript && engine.isPlaying
     }
 
     /// Start-play pop, MeloX's animateBounce: 1.055 with a fast
@@ -1126,6 +1151,40 @@ struct PlayerView: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Manuscript layer (batch 65): header (small cover slot
+    /// + title/album, Apple-Music style) over the manuscript
+    /// pane. The slot only measures — the flying cover lands
+    /// on it, exactly like the queue header.
+    private func manuscriptLayer(track: Track) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Color.clear
+                    .frame(width: 56, height: 56)
+                    .onGeometryChange(for: CGRect.self, of: { proxy in
+                        proxy.frame(in: .named(Self.coverZoneSpace))
+                    }) { frame in
+                        if Self.frameChanged(manuscriptThumbFrame, frame) {
+                            manuscriptThumbFrame = frame
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(subtitle(for: track))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+            ManuscriptPane(track: track, active: showManuscript)
         }
     }
 
@@ -1425,9 +1484,7 @@ struct PlayerView: View {
                 showComments = true
             }
             Spacer()
-            bareIconButton(systemImage: "text.quote", label: "文稿") {
-                showManuscript = true
-            }
+            manuscriptButton
             Spacer()
             AirPlayRoutePicker()
                 .frame(width: 44, height: 44)
@@ -1450,9 +1507,37 @@ struct PlayerView: View {
         .accessibilityLabel(label)
     }
 
+    /// Batch 65: the manuscript toggle — filled white disc
+    /// while the manuscript layer is open (same active look
+    /// as the queue button). Opening either pane closes the
+    /// other.
+    private var manuscriptButton: some View {
+        Button {
+            showManuscript.toggle()
+            if showManuscript { showQueue = false }
+        } label: {
+            if showManuscript {
+                Image(systemName: "text.quote")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.black)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(Color.white))
+            } else {
+                Image(systemName: "text.quote")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("文稿")
+    }
+
     private var queueButton: some View {
         Button {
             showQueue.toggle()
+            if showQueue { showManuscript = false }
         } label: {
             if showQueue {
                 Image(systemName: "list.bullet")
