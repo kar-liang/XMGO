@@ -162,67 +162,83 @@ private struct TimedManuscriptList: View {
         return index
     }
 
-    /// Batch 54: the current line renders its word pieces
-    /// karaoke-style — the word being spoken is bold, the
-    /// rest of the sentence regular, both primary — like
-    /// the official client. Other lines stay secondary.
-    /// Lines without word pieces fall back to plain text.
+    /// Batch 64 (Yuan picked the simplified lyrics-style
+    /// manuscript, 2026-12-15): the current line is large
+    /// and bright with karaoke word highlighting — spoken
+    /// words full-strength, the word being spoken bold,
+    /// upcoming words dimmed. Neighbour lines fade and blur
+    /// by distance from the current line, Apple-Music
+    /// style. The timestamp column and accent background
+    /// of the batch-54 list are gone; tap-to-seek and
+    /// auto-centring stay.
     private func lineText(_ line: TimedLine, isCurrent: Bool) -> Text {
         guard isCurrent, !line.words.isEmpty else {
             return Text(line.text)
                 .foregroundStyle(isCurrent ? .primary : .secondary)
-                .fontWeight(isCurrent ? .semibold : .regular)
+                .fontWeight(isCurrent ? .bold : .semibold)
         }
         let position = engine.position
         var result = Text("")
         for word in line.words {
             let active = position >= word.start && position < word.end
+            let spoken = position >= word.end
             result = result + Text(word.text)
-                .foregroundStyle(.primary)
-                .fontWeight(active ? .bold : .regular)
+                .foregroundStyle(
+                    Color.primary.opacity(active ? 1 : (spoken ? 0.92 : 0.42)))
+                .fontWeight(active ? .bold : .semibold)
         }
         return result
+    }
+
+    /// Opacity/blur falloff by line distance from the
+    /// current line. Blur is capped to ±8 lines so the
+    /// lazy stack never pays for blurring far-off rows.
+    private func distanceStyle(_ offset: Int) -> (opacity: Double, blur: CGFloat) {
+        guard currentIndex >= 0 else { return (1, 0) }
+        let distance = abs(offset - currentIndex)
+        switch distance {
+        case 0: return (1, 0)
+        case 1: return (0.55, 1.2)
+        case 2: return (0.38, 2.5)
+        case 3: return (0.27, 4)
+        case 4...8: return (0.2, 6)
+        default: return (0.16, 0)
+        }
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    Color.clear.frame(height: 240)
                     ForEach(Array(lines.enumerated()), id: \.offset) { offset, line in
+                        let isCurrent = offset == currentIndex
+                        let style = distanceStyle(offset)
                         Button {
                             engine.seek(to: line.start)
                         } label: {
-                            HStack(alignment: .top, spacing: 10) {
-                                Text(ManuscriptService.timeText(line.start))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 46, alignment: .trailing)
-                                    .padding(.top, 3)
-                                lineText(line, isCurrent: offset == currentIndex)
-                                    .font(.body)
-                                    .lineSpacing(3)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.vertical, 5)
-                            .padding(.horizontal, 8)
-                            .background(
-                                offset == currentIndex
-                                    ? Color.accentColor.opacity(0.15)
-                                    : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .contentShape(Rectangle())
+                            lineText(line, isCurrent: isCurrent)
+                                .font(isCurrent ? .title3 : .body)
+                                .lineSpacing(4)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, isCurrent ? 10 : 6)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .opacity(style.opacity)
+                        .blur(radius: style.blur)
+                        .animation(.easeInOut(duration: 0.3), value: currentIndex)
                         .id(offset)
                     }
+                    Color.clear.frame(height: 240)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 24)
                 .padding(.vertical, 8)
             }
             .onChange(of: currentIndex) { _, index in
                 if index >= 0 {
-                    withAnimation(.easeInOut(duration: 0.25)) {
+                    withAnimation(.easeInOut(duration: 0.3)) {
                         proxy.scrollTo(index, anchor: .center)
                     }
                 }
