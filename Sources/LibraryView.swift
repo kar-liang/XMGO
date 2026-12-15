@@ -91,7 +91,7 @@ final class LibraryStore {
     /// branch churn) cannot cancel the network work itself —
     /// on device that cancellation surfaced as a bogus
     /// "加载失败 (CancellationError)" on the following tab.
-    @ObservationIgnored private var inFlightLoads: [Int: (id: UUID, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var inFlightLoads: [Int: (id: UUID, task: Task<Void, Never>, startedAt: Date)] = [:]
     /// Set by HistoryProgressSink whenever a playback event is
     /// synced to the official history; cleared by the next
     /// successful history page-1 load.
@@ -240,8 +240,18 @@ final class LibraryStore {
 
     /// Pull-to-refresh / error retry: always re-fetches page 1,
     /// keeping the current items on screen while it loads.
+    /// Batch 60: a load still in flight after 35s is treated
+    /// as stuck — cancel it and start fresh instead of
+    /// coalescing onto it (its cancellation retry in
+    /// performFirstPageLoad coalesces onto the new load).
     func refresh(segment: Int, services: AppServices) async {
         let identity = services.accountStore.credentials?.identity ?? "anonymous"
+        if let inFlight = inFlightLoads[segment],
+           Date().timeIntervalSince(inFlight.startedAt) > 35 {
+            inFlight.task.cancel()
+            inFlightLoads[segment] = nil
+            loadingSegments.remove(segment)
+        }
         await loadFirstPage(segment: segment, services: services,
                             identity: identity)
     }
@@ -281,7 +291,7 @@ final class LibraryStore {
                                             services: services,
                                             identity: identity)
         }
-        inFlightLoads[segment] = (loadID, task)
+        inFlightLoads[segment] = (loadID, task, Date())
         // Batch 59 watchdog: the client's retry loop can
         // legitimately run ~2 minutes on a flaky network
         // (25s timeout × 5 attempts + backoff), which read

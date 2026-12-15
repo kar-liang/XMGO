@@ -406,7 +406,16 @@ final class XmlyClient {
                                         message: "请求过于频繁，请稍后重试",
                                         retryAfter: delay)
                 }
-                try await sleep(delay)
+                // Batch 60: cap the cooldown sleep. A long
+                // Retry-After (the web origin's WAF can ask
+                // for far more than a minute) used to park
+                // the retry loop asleep for its full length —
+                // on device the following tab spun forever
+                // with no error (2026-12-15). Sleeping 5s and
+                // re-attempting lets the 429 count toward the
+                // failure bound below, so the loop terminates
+                // and surfaces "请求过于频繁" instead.
+                try await sleep(min(delay, 5))
             }
             do {
                 return try await attempt(method: method, origin: origin, path: path,
@@ -441,7 +450,9 @@ final class XmlyClient {
             }
             if let rateDelay { delay = max(delay, rateDelay) }
             rateDelay = nil
-            try await sleep(delay)
+            // Batch 60: same cap as the loop-top cooldown —
+            // never sleep longer than 5s between attempts.
+            try await sleep(min(delay, 5))
         }
     }
 
@@ -657,14 +668,18 @@ final class XmlyClient {
         if !text.isEmpty {
             if text.allSatisfy({ $0.isNumber && $0.isASCII }),
                let seconds = TimeInterval(text) {
-                return seconds
+                // Batch 60: cap at a minute — an unbounded
+                // numeric Retry-After parked the retry loop
+                // (and the following tab's spinner) for its
+                // full length.
+                return min(seconds, 60)
             }
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "GMT")
             formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
             if let date = formatter.date(from: text) {
-                return max(0, date.timeIntervalSinceNow)
+                return min(max(0, date.timeIntervalSinceNow), 60)
             }
         }
         return 30
