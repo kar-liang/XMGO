@@ -129,6 +129,15 @@ final class PlaybackPolicy {
 
     private var canSkip: Bool { !manual && duration > 0 && warning == nil }
 
+    /// Batch 61: where observe() will finish this track — the
+    /// physical end, or the outro threshold when skipping applies.
+    /// The late-prefetch gate measures its remaining time to here
+    /// so it agrees with the finish condition exactly (including
+    /// the manual-seek suppression of outro skipping).
+    var effectiveEnd: Double {
+        duration - (canSkip ? Double(settings.skipOutroSeconds) : 0)
+    }
+
     /// Begins a track; returns the position playback should start from.
     @discardableResult
     func start(duration rawDuration: Double, resumePosition: Double,
@@ -303,6 +312,13 @@ final class PlayerEngine {
     /// lands on that track at the same quality; anything else
     /// discards it. Only ever the immediate next track.
     @ObservationIgnored private var prefetched: PrefetchedItem?
+
+    /// Batch 61: track id whose prefetch resolve is currently in
+    /// flight, if any. maybePrefetchNext is called from the 0.5s
+    /// tick, so without this marker every tick near the end of a
+    /// track would spawn a duplicate resolve until the first one
+    /// lands in `prefetched`.
+    @ObservationIgnored private var prefetchInFlightTrackId: String?
 
     private struct PrefetchedItem {
         let trackId: String
@@ -903,8 +919,10 @@ final class PlayerEngine {
         AppLog.info(.player, "载入 \(audio.track.number) 来源=\(prebuiltItem != nil ? "预取" : "新解析") 元数据时长=\(Int(audio.track.duration))s 起始位置=\(Int(start))s")
         sink.playbackStarted(track: audio.track, position: start)
         updateNowPlaying()
-        // Batch 31: the current track is up — start preparing the
-        // immediate next one in the background.
+        // Batch 31: the current track is up — offer the prefetch
+        // gate a chance (batch 61: it only starts resolving when
+        // the effective end is near, or right away for a track
+        // shorter than the gate).
         maybePrefetchNext()
     }
 
@@ -932,24 +950,53 @@ final class PlayerEngine {
     }
 
     /// Starts a background resolve + item build for the track right
-    /// after the cursor, once the current track is playing. Only the
-    /// immediate next track, only while the switch is on, only one in
-    /// flight — and it never touches playback state. Failures are
-    /// silent: the advance then just resolves normally. The epoch /
-    /// cursor guards drop the result if the queue moved on while it
-    /// was resolving, so a stale item can never be consumed.
+    /// after the cursor. Only the immediate next track, only while
+    /// the switch is on, only one in flight — and it never touches
+    /// playback state. Failures are silent: the advance then just
+    /// resolves normally. The epoch / cursor guards drop the result
+    /// if the queue moved on while it was resolving, so a stale
+    /// item can never be consumed.
+    ///
+    /// Batch 61: the resolve no longer starts when the current
+    /// track starts. Batch 59 discards prefetches older than
+    /// 3 minutes (signed URLs age out), and a chapter runs far
+    /// longer than that, so an at-start prefetch was almost
+    /// always thrown away and the advance paid a fresh resolve —
+    /// correct, but with a gap between chapters. Now the prefetch
+    /// waits until the effective end (outro-adjusted) is about
+    /// 90 wall-clock seconds away, so the URL is still fresh at
+    /// the advance and the switch stays instant. tick() calls
+    /// this every 0.5s; the guards below make the early calls
+    /// cheap no-ops. A prefetch left stale by a long pause near
+    /// the end is refreshed the same way. When the sleep timer
+    /// will stop playback at this track's end, no prefetch is
+    /// started (tick retries if the timer is cancelled).
     private func maybePrefetchNext() {
+        // Refresh a prefetch that a long pause left stale, so the
+        // guards below can rebuild it while there is still time.
+        if let pre = prefetched,
+           Date().timeIntervalSince(pre.resolvedAt) > 150 {
+            prefetched = nil
+        }
         guard settings.preloadNext, wantsPlayback, prefetched == nil,
+              prefetchInFlightTrackId == nil,
+              !policy.sleepWaitingForEnd,
+              policy.effectiveEnd > 0,
               queue.cursor + 1 < queue.tracks.count else { return }
+        let wallRemaining = (policy.effectiveEnd - position)
+            / max(effectiveSpeed, 0.1)
+        guard wallRemaining <= 90 else { return }
         let next = queue.tracks[queue.cursor + 1]
         let myEpoch = epoch
         let quality = settings.global.preferredQuality
+        prefetchInFlightTrackId = next.id
         Task { [weak self] in
             guard let self else { return }
             let client: XmlyClient
             do {
                 client = try self.resolveClient()
             } catch {
+                self.prefetchInFlightTrackId = nil
                 return
             }
             let audio: ResolvedAudio
@@ -958,8 +1005,10 @@ final class PlayerEngine {
                     trackId: next.number, quality: quality)
             } catch {
                 // Silent: the advance resolves on demand as before.
+                self.prefetchInFlightTrackId = nil
                 return
             }
+            self.prefetchInFlightTrackId = nil
             let item = self.makePlayerItem(audio: audio)
             // Warm the asset so the advance does not wait on the
             // first range fetch either; the result is not needed.
@@ -1305,6 +1354,9 @@ final class PlayerEngine {
                 return
             }
         }
+        // Batch 61: offer the late-prefetch gate its 0.5s chance;
+        // it no-ops until the effective end is ~90s away.
+        if wantsPlayback { maybePrefetchNext() }
         if isPlaying {
             saveProgressForCurrent()
             if Date().timeIntervalSince(lastSinkReport) >= 15, let track = currentTrack {

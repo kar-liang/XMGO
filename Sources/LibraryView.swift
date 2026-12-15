@@ -474,6 +474,27 @@ struct LibraryView: View {
                         await ensureLoaded()
                     }
                 }
+                // Batch 62: segment loads trigger here, on the
+                // stable Group — NOT from the picker's onChange.
+                // Since batch 45 the picker lives inside the
+                // per-segment List headers and the spinner/error
+                // branches, so switching segments replaces the
+                // picker view in the same update that changes
+                // `segment`: the old picker's onChange never
+                // fires and the new one starts already at the
+                // new value. Following (segment 2) therefore
+                // never started its first load from 0.6.10 on
+                // (0.6.9's safeAreaInset picker had stable
+                // identity and worked; device-confirmed by
+                // rollback comparison 2026-12-15). task(id:)
+                // re-runs on every segment change regardless
+                // of branch identity; the store coalesces
+                // duplicates onto one in-flight load.
+                .task(id: segment) {
+                    if accountStore.isLoggedIn {
+                        await ensureLoaded()
+                    }
+                }
                 .onAppear {
                     if accountStore.isLoggedIn {
                         Task { await ensureLoaded() }
@@ -691,8 +712,12 @@ struct LibraryView: View {
             // A fresh segment starts at its top; the picker
             // shows again (the scroll tracker would also catch
             // this, but switching must not depend on it).
+            // Batch 62: loading moved to the body's
+            // task(id: segment) — this onChange sits on the
+            // picker, whose view identity changes with the
+            // segment branch, so it cannot be trusted to
+            // fire on a switch.
             pickerHidden = false
-            Task { await ensureLoaded() }
         }
     }
 
