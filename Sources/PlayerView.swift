@@ -856,6 +856,7 @@ struct PlayerView: View {
                 .opacity(showManuscript ? 0 : 1)
                 .animation(.easeInOut(duration: 0.25), value: showManuscript)
                 .allowsHitTesting(!showManuscript)
+                .accessibilityHidden(showManuscript)
         }
         .frame(height: height)
     }
@@ -952,7 +953,12 @@ struct PlayerView: View {
                     radius: paneOpen ? 0 : (engine.isPlaying ? 26 : 14),
                     x: 0, y: paneOpen ? 0 : (engine.isPlaying ? 15 : 8))
             .position(x: frame.midX, y: frame.midY)
-            .animation(Self.queueMorphAnimation, value: paneOpen)
+            // Batch 67: key the morph on each pane flag, not
+            // paneOpen — switching queue↔manuscript keeps
+            // paneOpen true, so a paneOpen-keyed animation
+            // never runs and the cover snaps 72↔56pt.
+            .animation(Self.queueMorphAnimation, value: showQueue)
+            .animation(Self.queueMorphAnimation, value: showManuscript)
             .animation(.smooth(duration: 0.48), value: engine.isPlaying)
             .allowsHitTesting(false)
             .onAppear { coverScale = engine.isPlaying ? 1 : 0.74 }
@@ -977,7 +983,7 @@ struct PlayerView: View {
         }
         if showQueue {
             return thumbFrame.width > 0 ? thumbFrame
-                : CGRect(x: 0, y: 12, width: 72, height: 72)
+                : CGRect(x: 0, y: 12, width: 56, height: 56)
         }
         let full = bigFullFrame.width > 0
             ? bigFullFrame
@@ -1097,8 +1103,11 @@ struct PlayerView: View {
 
     private var queueHeader: some View {
         HStack(spacing: 12) {
+            // Batch 67 (Yuan, 2026-12-15): 56pt, same as the
+            // manuscript header slot — switching panes then
+            // never resizes the flying cover.
             Color.clear
-                .frame(width: 72, height: 72)
+                .frame(width: 56, height: 56)
                 .onGeometryChange(for: CGRect.self, of: { proxy in
                     proxy.frame(in: .named(Self.coverZoneSpace))
                 }) { frame in

@@ -50,6 +50,11 @@ struct ManuscriptPane: View {
             }
             .onChange(of: active) { _, isActive in
                 if isActive, loadedFor != currentTrack.number {
+                    // Batch 67: drop to loading at once so a
+                    // stale previous track's lines never flash
+                    // under the new header while the task spins
+                    // up.
+                    phase = .loading
                     reloadToken += 1
                 }
             }
@@ -58,7 +63,10 @@ struct ManuscriptPane: View {
                 // never points at the previous track's lines.
                 if let next = engine.currentTrack, next.number != currentTrack.number {
                     currentTrack = next
-                    if active { reloadToken += 1 }
+                    if active {
+                        phase = .loading
+                        reloadToken += 1
+                    }
                 }
             }
     }
