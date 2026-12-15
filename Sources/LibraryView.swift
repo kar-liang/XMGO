@@ -71,7 +71,20 @@ final class LibraryStore {
     @ObservationIgnored private var subIdentity: String?
     @ObservationIgnored private var histIdentity: String?
     @ObservationIgnored private var followingIdentity: String?
-    @ObservationIgnored private var loadingSegments: Set<Int> = []
+    /// Batch 59: observable (no longer @ObservationIgnored)
+    /// so the view can tell "this segment is loading" from
+    /// "this segment never loaded" — the latter used to
+    /// spin forever when a load died without an error.
+    private(set) var loadingSegments: Set<Int> = []
+    /// Batch 59: segments whose first load has been kicked
+    /// off at least once — before that, the view spins
+    /// (the load is about to start) instead of flashing
+    /// the retry view for a frame.
+    private(set) var attemptedSegments: Set<Int> = []
+    /// Batch 59: segments that already used their one
+    /// automatic retry after a cancellation; cleared on
+    /// success so a later cancellation retries again.
+    @ObservationIgnored private var cancellationRetried: Set<Int> = []
     /// Batch 57: the in-flight page-1 load per segment, run
     /// as an unstructured task so SwiftUI cancelling the
     /// .refreshable / .task waiter (segment switch, content
@@ -252,6 +265,7 @@ final class LibraryStore {
 
     private func loadFirstPage(segment: Int, services: AppServices,
                                identity: String) async {
+        attemptedSegments.insert(segment)
         // Batch 57: coalesce concurrent callers onto one
         // unstructured load task (see inFlightLoads). Awaiters
         // may come and go; the load itself is never cancelled
@@ -268,6 +282,22 @@ final class LibraryStore {
                                             identity: identity)
         }
         inFlightLoads[segment] = (loadID, task)
+        // Batch 59 watchdog: the client's retry loop can
+        // legitimately run ~2 minutes on a flaky network
+        // (25s timeout × 5 attempts + backoff), which read
+        // as a stuck spinner on device (2026-12-15 08:28).
+        // After 30s with nothing to show, surface a retry
+        // affordance; the load itself continues and a late
+        // success replaces the message with the list.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard let self,
+                  self.inFlightLoads[segment]?.id == loadID,
+                  self.isEmpty(segment: segment),
+                  !self.isLoaded(segment: segment, identity: identity)
+            else { return }
+            self.errorText = "加载超时，请重试"
+        }
         await task.value
         if inFlightLoads[segment]?.id == loadID {
             inFlightLoads[segment] = nil
@@ -314,12 +344,38 @@ final class LibraryStore {
             // start renders it instantly. Paged-in rows are not
             // written — the snapshot is page 1 by design.
             writeDisk(segment: segment, identity: identity)
+            // Batch 59: a late success (after the 30s watchdog
+            // already offered a retry) clears the message.
+            errorText = nil
+            cancellationRetried.remove(segment)
         } catch {
             // Batch 57: cancellation is not a load failure —
             // it only means a waiter went away. Never surface
             // it, and leave the segment unloaded so the next
-            // appearance retries.
-            if !isCancellation(error), isEmpty(segment: segment) {
+            // appearance retries. Batch 59: retry once
+            // automatically right away — "next appearance"
+            // never comes while the user stares at the tab,
+            // and with the spinner keyed to actual loading
+            // the segment would otherwise sit on the retry
+            // view despite a transient cause.
+            if isCancellation(error) {
+                if !cancellationRetried.contains(segment) {
+                    cancellationRetried.insert(segment)
+                    Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        guard let self else { return }
+                        // inFlightLoads still holds the finished
+                        // task until loadFirstPage's awaiter
+                        // clears it; clear it here so the retry
+                        // starts a fresh load instead of
+                        // coalescing onto the dead one.
+                        self.inFlightLoads[segment] = nil
+                        await self.loadFirstPage(segment: segment,
+                                                 services: services,
+                                                 identity: identity)
+                    }
+                }
+            } else if isEmpty(segment: segment) {
                 errorText = describe(error)
             }
         }
@@ -499,12 +555,26 @@ struct LibraryView: View {
             // loaded once — isLoading alone could be false
             // while a first load was still queued behind
             // another caller, flashing the empty state.
+            // Batch 59: key the spinner to the segment's own
+            // in-flight load. A segment that is neither
+            // loaded nor loading (its load died without an
+            // error, or the 30s watchdog fired) shows the
+            // retry view instead of spinning forever.
             if currentIsEmpty, store.errorText == nil,
-               store.isLoading || !store.hasLoaded(segment: segment, services: services) {
+               store.loadingSegments.contains(segment)
+                || !store.attemptedSegments.contains(segment) {
                 VStack(spacing: 0) {
                     segmentPicker
                     ProgressView("加载中…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else if currentIsEmpty,
+                      !store.hasLoaded(segment: segment, services: services) {
+                VStack(spacing: 0) {
+                    segmentPicker
+                    ErrorRetryView(message: store.errorText ?? "加载失败，请重试") {
+                        Task { await store.refresh(segment: segment, services: services) }
+                    }
                 }
             } else if let errorText = store.errorText, currentIsEmpty {
                 VStack(spacing: 0) {

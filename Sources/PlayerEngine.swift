@@ -309,6 +309,11 @@ final class PlayerEngine {
         let quality: String?
         let audio: ResolvedAudio
         let item: AVPlayerItem
+        /// Batch 59: when the URL was resolved. Signed CDN
+        /// URLs age out; a prefetch built 8 minutes before
+        /// the advance timed out on device (2026-12-15
+        /// 08:21, NSURLError -1001) instead of playing.
+        let resolvedAt: Date
     }
 
     // Playback internals.
@@ -838,10 +843,13 @@ final class PlayerEngine {
         // quality skips the resolve round-trip entirely — the advance
         // then only swaps the item. Anything else (different track,
         // changed quality, switch off) is discarded, never reused,
-        // and the resolve below runs as before.
+        // and the resolve below runs as before. Batch 59: a
+        // prefetch older than 3 minutes is also discarded — its
+        // signed URL may have aged out (device timeout at 8 min).
         if settings.preloadNext,
            let pre = prefetched,
-           pre.trackId == track.id, pre.quality == preferredQuality {
+           pre.trackId == track.id, pre.quality == preferredQuality,
+           Date().timeIntervalSince(pre.resolvedAt) < 180 {
             prefetched = nil
             apply(audio: pre.audio, startPosition: startPosition,
                   manualReplay: manualReplay, prebuiltItem: pre.item)
@@ -961,7 +969,8 @@ final class PlayerEngine {
                   self.queue.tracks[self.queue.cursor + 1].id == next.id,
                   self.prefetched == nil else { return }
             self.prefetched = PrefetchedItem(
-                trackId: next.id, quality: quality, audio: audio, item: item)
+                trackId: next.id, quality: quality, audio: audio, item: item,
+                resolvedAt: Date())
             // Batch 33: the prefetch resolve failure is already
             // logged once by XmlyClient.resolve; only the success
             // is logged here (one line per track at most).
@@ -1064,7 +1073,12 @@ final class PlayerEngine {
     /// itself is gone (CDN 404/410, or AVFoundation's
     /// cannot-open wrapping one)? Those are the failures a
     /// fresh resolve can cure; network drops and decode
-    /// errors are not retried here.
+    /// errors are not retried here. Batch 59: a load timeout
+    /// (-1001) joins the set — on device a prefetched item
+    /// whose signed URL had aged 8 minutes failed with
+    /// exactly that, and a fresh resolve is the cure there
+    /// too; a genuine network outage simply fails the retry
+    /// as well and surfaces.
     private func isNotFoundFailure(_ item: AVPlayerItem) -> Bool {
         if let status = item.errorLog()?.events.last?.errorStatusCode,
            status == 404 || status == 410 {
@@ -1080,7 +1094,9 @@ final class PlayerEngine {
         var current = item.error as NSError?
         var depth = 0
         while let error = current, depth < 3 {
-            if error.domain == NSURLErrorDomain && error.code == NSURLErrorFileDoesNotExist {
+            if error.domain == NSURLErrorDomain
+                && (error.code == NSURLErrorFileDoesNotExist
+                    || error.code == NSURLErrorTimedOut) {
                 return true
             }
             if error.domain == AVFoundationErrorDomain && error.code == -11828 {

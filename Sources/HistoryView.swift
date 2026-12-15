@@ -104,9 +104,20 @@ struct HistoryView: View {
                     .padding(.vertical, 4)
             }
 
-            if store.isLoading && isEmpty {
+            // Batch 59: same dead-end guard as LibraryView —
+            // spin only while segment 1 is actually loading
+            // (or not yet attempted); a load that died
+            // without an error shows the retry view.
+            if isEmpty, store.errorText == nil,
+               store.loadingSegments.contains(1)
+                || !store.attemptedSegments.contains(1) {
                 ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isEmpty,
+                      !store.hasLoaded(segment: 1, services: services) {
+                ErrorRetryView(message: store.errorText ?? "加载失败，请重试") {
+                    Task { await store.refresh(segment: 1, services: services) }
+                }
             } else if let errorText = store.errorText, isEmpty {
                 ErrorRetryView(message: errorText) {
                     Task { await store.refresh(segment: 1, services: services) }
