@@ -91,7 +91,7 @@ struct AnchorView: View {
         Section {
             VStack(alignment: .leading, spacing: 10) {
                 if let background = profile.background {
-                    CachedImage(url: background) {
+                    CachedImage(url: background, maxPixel: 1024) {
                         Color.secondary.opacity(0.12)
                     }
                     .frame(height: 110)

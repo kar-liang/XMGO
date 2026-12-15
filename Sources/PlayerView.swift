@@ -164,7 +164,7 @@ struct CoverImage: View {
     let size: CGFloat
 
     var body: some View {
-        CachedImage(url: url) {
+        CachedImage(url: url, maxPixel: max(256, Int(size * 3))) {
             ZStack {
                 Color.secondary.opacity(0.15)
                 Image(systemName: "waveform")
@@ -892,7 +892,7 @@ struct PlayerView: View {
     /// it sits in. The breathing/pop live outside this view
     /// (frame inset / scaleEffect on the flying cover).
     private func coverArtwork(track: Track, side: CGFloat) -> some View {
-        CachedImage(url: track.coverUrl) {
+        CachedImage(url: track.coverUrl, maxPixel: 1200) {
             ZStack {
                 Color.white.opacity(0.12)
                 Image(systemName: "waveform")

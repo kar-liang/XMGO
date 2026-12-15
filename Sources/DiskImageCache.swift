@@ -86,19 +86,43 @@ enum DiskImageCache {
         }
     }
 
-    /// Synchronous memory-then-disk hit, for view init / task start
-    /// (small files, sub-millisecond). Returns nil on any miss.
-    static func cachedImage(for url: URL?) -> UIImage? {
+    /// Synchronous memory hit only, for view init / task start.
+    /// Batch 63: the disk read + full-size decode used to run
+    /// here, on the main thread, inside view init — anchor
+    /// avatars are large originals, so scrolling the
+    /// following list decoded a big bitmap per row on the
+    /// render path and dropped frames (device, 2026-12-15;
+    /// subscriptions stayed smooth because album covers are
+    /// small API thumbnails, mostly pre-cached). Disk work
+    /// now happens in load(), downsampled off the main
+    /// thread; a memory miss here just shows the placeholder
+    /// until load() lands.
+    static func cachedImage(for url: URL?, maxPixel: Int = 512) -> UIImage? {
         guard let url else { return nil }
-        let key = url.absoluteString as NSString
-        if let hit = memory.object(forKey: key) { return hit }
-        guard let file = fileURL(for: url),
-              let data = try? Data(contentsOf: file),
-              fresh(file),
-              let image = UIImage(data: data) else { return nil }
-        memory.setObject(image, forKey: key, cost: cost(of: image))
-        touch(file)
-        return image
+        return memory.object(forKey: memoryKey(url, maxPixel))
+    }
+
+    private static func memoryKey(_ url: URL, _ maxPixel: Int) -> NSString {
+        "\(url.absoluteString)#\(maxPixel)" as NSString
+    }
+
+    /// Decodes image data downsampled to maxPixel on the long
+    /// edge, with the bitmap decoded immediately (so first
+    /// display never pays the decode). Falls back to a plain
+    /// decode when the thumbnail path fails.
+    private static func downsampledImage(from data: Data,
+                                         maxPixel: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil)
+        else { return UIImage(data: data) }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return UIImage(data: data) }
+        return UIImage(cgImage: cg)
     }
 
     /// Raw bytes, memory/disk first, network otherwise. Shared by
@@ -115,16 +139,29 @@ enum DiskImageCache {
         return await fetchData(url)
     }
 
-    /// Memory → disk → network, in that order. Returns nil when the
-    /// URL is nil, the download fails, the status is not 2xx, or the
-    /// bytes do not decode as an image.
-    static func load(url: URL?) async -> UIImage? {
+    /// Memory → disk → network, in that order, decoded
+    /// downsampled to maxPixel off the main thread. Returns
+    /// nil when the URL is nil, the download fails, the
+    /// status is not 2xx, or the bytes do not decode.
+    static func load(url: URL?, maxPixel: Int = 512) async -> UIImage? {
         guard let url else { return nil }
-        if let hit = cachedImage(for: url) { return hit }
-        guard let data = await fetchData(url),
-              let image = UIImage(data: data) else { return nil }
+        if let hit = cachedImage(for: url, maxPixel: maxPixel) { return hit }
+        let data: Data?
+        if let file = fileURL(for: url),
+           let disk = try? Data(contentsOf: file),
+           fresh(file) {
+            touch(file)
+            data = disk
+        } else {
+            data = await fetchData(url)
+        }
+        guard let data else { return nil }
+        let image = await Task.detached(priority: .userInitiated) {
+            downsampledImage(from: data, maxPixel: maxPixel)
+        }.value
+        guard let image else { return nil }
         memory.setObject(
-            image, forKey: url.absoluteString as NSString, cost: cost(of: image))
+            image, forKey: memoryKey(url, maxPixel), cost: cost(of: image))
         return image
     }
 
@@ -218,16 +255,21 @@ enum DiskImageCache {
 struct CachedImage<Placeholder: View>: View {
     let url: URL?
     let contentMode: ContentMode
+    /// Long-edge decode cap (batch 63): rows pass a small
+    /// value so scrolling never decodes full-size originals.
+    let maxPixel: Int
     @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var image: UIImage?
 
     init(url: URL?, contentMode: ContentMode = .fill,
+         maxPixel: Int = 512,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         self.contentMode = contentMode
+        self.maxPixel = maxPixel
         self.placeholder = placeholder
-        _image = State(initialValue: DiskImageCache.cachedImage(for: url))
+        _image = State(initialValue: DiskImageCache.cachedImage(for: url, maxPixel: maxPixel))
     }
 
     var body: some View {
@@ -241,12 +283,12 @@ struct CachedImage<Placeholder: View>: View {
             }
         }
         .task(id: url) {
-            if let hit = DiskImageCache.cachedImage(for: url) {
+            if let hit = DiskImageCache.cachedImage(for: url, maxPixel: maxPixel) {
                 image = hit
                 return
             }
             image = nil
-            image = await DiskImageCache.load(url: url)
+            image = await DiskImageCache.load(url: url, maxPixel: maxPixel)
         }
     }
 }
