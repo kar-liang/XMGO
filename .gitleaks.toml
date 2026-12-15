@@ -1,0 +1,20 @@
+title = "XMGO gitleaks allowlist"
+
+# Two known false positives from the swiftui-rewrite branch, confirmed
+# 2026-12-15 by replicating the verification workflow's scan locally
+# (gitleaks 8.30.1, same version as CI):
+# 1. Sources/ThemeStore.swift: UserDefaults key-name strings
+#    ("xmgo.themeColor.v1" / "xmgo.appearance.v1") assigned to variables
+#    named *Key — storage names, not credentials.
+# 2. Tests/login-vectors.json: synthetic login test vectors; the smsKey
+#    field name is the Ximalaya API field and its value is a made-up
+#    test string, not a real key.
+[allowlist]
+description = "UserDefaults key names and synthetic login test vectors"
+paths = [
+  '''Tests/login-vectors\.json''',
+]
+regexes = [
+  '''xmgo\.themeColor\.v1''',
+  '''xmgo\.appearance\.v1''',
+]
