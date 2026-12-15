@@ -129,6 +129,16 @@ struct ManuscriptPane: View {
             }
             .padding(20)
         }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.07),
+                    .init(color: .black, location: 0.9),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+        }
     }
 
     private func load() async {
@@ -261,6 +271,21 @@ private struct TimedManuscriptList: View {
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 8)
+            }
+            // Batch 66: fade the lines out at the top and
+            // bottom edges of the scroll viewport instead of
+            // cutting them off hard where the manuscript
+            // meets the header and the controls (Yuan,
+            // 2026-12-15).
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.07),
+                        .init(color: .black, location: 0.9),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
             }
             .onChange(of: currentIndex) { _, index in
                 if index >= 0 {
