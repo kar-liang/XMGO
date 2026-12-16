@@ -1127,8 +1127,14 @@ final class PlayerEngine {
     /// whose signed URL had aged 8 minutes failed with
     /// exactly that, and a fresh resolve is the cure there
     /// too; a genuine network outage simply fails the retry
-    /// as well and surfaces.
-    private func isNotFoundFailure(_ item: AVPlayerItem) -> Bool {
+    /// as well and surfaces. Batch 68: AVFoundation's
+    /// unknown error (-11800) wrapping a media-services
+    /// reset (-12792) and a dropped connection (-1005)
+    /// join too — 2026-12-16 a chapter-end advance load
+    /// died with -11800/-12792 and playback stopped with
+    /// no recovery; a fresh item after a media-services
+    /// reset is exactly the cure.
+    private func isRecoverableFailure(_ item: AVPlayerItem) -> Bool {
         if let status = item.errorLog()?.events.last?.errorStatusCode,
            status == 404 || status == 410 {
             return true
@@ -1145,10 +1151,16 @@ final class PlayerEngine {
         while let error = current, depth < 3 {
             if error.domain == NSURLErrorDomain
                 && (error.code == NSURLErrorFileDoesNotExist
-                    || error.code == NSURLErrorTimedOut) {
+                    || error.code == NSURLErrorTimedOut
+                    || error.code == NSURLErrorNetworkConnectionLost) {
                 return true
             }
-            if error.domain == AVFoundationErrorDomain && error.code == -11828 {
+            if error.domain == AVFoundationErrorDomain
+                && (error.code == -11828 || error.code == -11800) {
+                return true
+            }
+            if error.domain == NSOSStatusErrorDomain
+                && error.code == -12792 {
                 return true
             }
             current = error.userInfo[NSUnderlyingErrorKey] as? NSError
@@ -1165,9 +1177,9 @@ final class PlayerEngine {
     private func retryAfterStaleURL(_ item: AVPlayerItem) -> Bool {
         guard wantsPlayback, let track = currentTrack,
               staleRetryTrackId != track.id,
-              isNotFoundFailure(item) else { return false }
+              isRecoverableFailure(item) else { return false }
         staleRetryTrackId = track.id
-        AppLog.warn(.player, "疑似音频地址失效，重新解析重试一次 \(trackLabel(track))")
+        AppLog.warn(.player, "播放器加载失败，重新解析重试一次 \(trackLabel(track))")
         discardPrefetch()
         if let client {
             client.invalidate(trackId: track.number)
@@ -1188,8 +1200,21 @@ final class PlayerEngine {
             // retry; only if that also fails does the user see
             // the error.
             AppLog.error(.player, "播放器加载失败 \(playerFailureDetail(item))")
+            // Batch 68: a failure landing within the last
+            // seconds of the item is the stream tail dying
+            // instead of a clean didPlayToEnd — treat it as
+            // finished and advance, rather than stopping
+            // playback with an error at the chapter seam.
+            let itemTime = item.currentTime().seconds
+            let itemDuration = item.duration.seconds
+            if wantsPlayback, itemDuration.isFinite, itemDuration > 0,
+               itemTime > 10, itemDuration - itemTime <= 3 {
+                AppLog.warn(.player, "集末加载失败，按播完处理 \(currentTrack.map(trackLabel) ?? "")")
+                handleFinish()
+                return
+            }
             if retryAfterStaleURL(item) { return }
-            if isNotFoundFailure(item) {
+            if isRecoverableFailure(item) {
                 failMessage("音频地址失效，请重试")
             } else {
                 failMessage(item.error?.localizedDescription ?? "载入音频失败")
