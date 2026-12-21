@@ -329,10 +329,14 @@ struct HomeView: View {
             } label: {
                 // Batch 27: same control as the mini
                 // player and the player page.
+                // Batch 69: 44pt hit target around the
+                // 22pt glyph.
                 PlayPauseMorphLabel(
                     isPlaying: engine.isPlaying,
                     glyphSize: 22
                 )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")

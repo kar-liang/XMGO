@@ -130,10 +130,14 @@ struct MiniPlayerView: View {
                 } label: {
                     // Batch 27: symbol swap, no buffering ring
                     // (removed 2026-12-10 at Yuan's request).
+                    // Batch 69: 44pt hit target around the
+                    // 20pt glyph.
                     PlayPauseMorphLabel(
                         isPlaying: engine.isPlaying,
                         glyphSize: 20
                     )
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 Button {
@@ -141,6 +145,8 @@ struct MiniPlayerView: View {
                 } label: {
                     Image(systemName: "forward.end.fill")
                         .font(.body)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -1416,6 +1422,10 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 36))
+                    // Batch 69: 44pt hit target; the spacers
+                    // absorb the extra width, glyph unchanged.
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             Spacer()
             Button {
@@ -1434,6 +1444,8 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 36))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             Spacer()
         }

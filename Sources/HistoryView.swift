@@ -178,6 +178,11 @@ struct HistoryView: View {
                             ProgressView()
                         }
                     }
+                    // Batch 69: whole-row hit shape — a plain
+                    // Button in a List only hit-tests its label
+                    // content, so the row's blank areas were
+                    // dead (cross-project audit, 2026-12-21).
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .opacity(pendingTrackId == record.trackId ? 0.6 : 1)
