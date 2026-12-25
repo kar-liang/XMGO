@@ -342,11 +342,18 @@ final class PlayerEngine {
     @ObservationIgnored private var sessionActive = false
     @ObservationIgnored private var needsLoad = false
     @ObservationIgnored private var pendingStart: TimeInterval?
-    /// Batch 41: track id that already consumed its one
-    /// stale-URL re-resolve retry (see itemStatusChanged).
-    /// Reset whenever a new play or track switch begins, so
-    /// each user-initiated load gets exactly one retry.
+    /// Batch 41: track id consuming stale-URL re-resolve
+    /// retries (see itemStatusChanged). Batch 70: up to
+    /// three attempts per track with backoff — 2026-12-24
+    /// evening cellular path to the media CDN kept timing
+    /// out (-1001) for minutes while the API stayed fine,
+    /// and the single retry was not enough. Reset whenever
+    /// a new play or track switch begins, and on a
+    /// successful readyToPlay, so each load gets a fresh
+    /// budget.
     @ObservationIgnored private var staleRetryTrackId: String?
+    @ObservationIgnored private var staleRetryCount = 0
+    @ObservationIgnored private var staleRetryTask: Task<Void, Never>?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
@@ -457,7 +464,7 @@ final class PlayerEngine {
               sourceAlbumId: String = "", source: String? = nil) {
         guard !tracks.isEmpty else { return }
         queueExtender = nil
-        staleRetryTrackId = nil
+        resetStaleRetry()
         saveProgressForCurrent()
         let clampedIndex = min(max(startIndex, 0), tracks.count - 1)
         queue = PlaybackQueue(
@@ -567,6 +574,7 @@ final class PlayerEngine {
     func stop() {
         epoch += 1
         wantsPlayback = false
+        resetStaleRetry()
         discardPrefetch()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -601,6 +609,7 @@ final class PlayerEngine {
 
     func pause() {
         wantsPlayback = false
+        resetStaleRetry()
         player.pause()
         // Batch 22 (item 4): do NOT drop the audio session here.
         // The volume slider writes through a hidden MPVolumeView
@@ -1053,7 +1062,7 @@ final class PlayerEngine {
             // the enriched player detail before the generic
             // user-facing message. A dead-URL interruption (e.g.
             // a seek's range request hitting a 404) gets the same
-            // one-shot re-resolve retry as a load failure. The
+            // re-resolve retries as a load failure (batch 70). The
             // detail reads engine state, so it is built inside
             // the main-actor block with the rest.
             let noteError = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
@@ -1169,24 +1178,59 @@ final class PlayerEngine {
         return false
     }
 
-    /// Batch 41: one automatic recovery for a dead media URL —
+    /// Batch 41: automatic recovery for a dead media URL —
     /// drop the cached URL and the prefetched item, resolve
-    /// fresh, and reload at the same position. Returns true
-    /// when the retry was started (the caller then stays
-    /// silent instead of surfacing the failure).
+    /// fresh, and reload at the same position. Batch 70:
+    /// up to three attempts per track, immediate then 4s
+    /// and 10s backoff, because a flaky network path (the
+    /// 2026-12-24 cellular-to-CDN timeouts) outlasts one
+    /// retry. Returns true when a retry was started or
+    /// scheduled (the caller then stays silent instead of
+    /// surfacing the failure).
     private func retryAfterStaleURL(_ item: AVPlayerItem) -> Bool {
         guard wantsPlayback, let track = currentTrack,
-              staleRetryTrackId != track.id,
               isRecoverableFailure(item) else { return false }
-        staleRetryTrackId = track.id
-        AppLog.warn(.player, "播放器加载失败，重新解析重试一次 \(trackLabel(track))")
+        if staleRetryTrackId != track.id {
+            staleRetryTrackId = track.id
+            staleRetryCount = 0
+        }
+        guard staleRetryCount < 3 else { return false }
+        staleRetryCount += 1
+        let attempt = staleRetryCount
+        let delay: TimeInterval = attempt == 1 ? 0 : (attempt == 2 ? 4 : 10)
+        AppLog.warn(.player, "播放器加载失败，重新解析重试（第\(attempt)次）\(trackLabel(track))")
         discardPrefetch()
         if let client {
             client.invalidate(trackId: track.number)
         }
         let resumeAt = pendingStart ?? (position > 0 ? position : nil)
-        loadCurrent(autoplay: true, startPosition: resumeAt, manualReplay: false)
+        staleRetryTask?.cancel()
+        if delay == 0 {
+            loadCurrent(autoplay: true, startPosition: resumeAt, manualReplay: false)
+        } else {
+            // Backoff before reloading; bail if the user
+            // paused, skipped, or a newer load replaced the
+            // failed item meanwhile.
+            staleRetryTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let self, !Task.isCancelled,
+                      self.wantsPlayback,
+                      self.currentTrack?.id == track.id,
+                      self.player.currentItem === item else { return }
+                self.loadCurrent(autoplay: true, startPosition: resumeAt, manualReplay: false)
+            }
+        }
         return true
+    }
+
+    /// Batch 70: clear the retry budget and any scheduled
+    /// backoff retry (new play, track switch, pause, stop,
+    /// or a load that reached readyToPlay).
+    private func resetStaleRetry() {
+        staleRetryTrackId = nil
+        staleRetryCount = 0
+        staleRetryTask?.cancel()
+        staleRetryTask = nil
     }
 
     private func itemStatusChanged(_ item: AVPlayerItem) {
@@ -1215,11 +1259,19 @@ final class PlayerEngine {
             }
             if retryAfterStaleURL(item) { return }
             if isRecoverableFailure(item) {
-                failMessage("音频地址失效，请重试")
+                // Batch 70: retries exhausted. A timeout is a
+                // network path problem, not a dead address —
+                // say so instead of blaming the URL.
+                let timedOut = (item.error as NSError?)?.code == NSURLErrorTimedOut
+                failMessage(timedOut ? "网络连接超时，请重试" : "音频地址失效，请重试")
             } else {
                 failMessage(item.error?.localizedDescription ?? "载入音频失败")
             }
         case .readyToPlay:
+            // Batch 70: a load that made it clears the retry
+            // budget, so a later failure on this track gets
+            // its own three attempts.
+            resetStaleRetry()
             let itemDuration = item.duration.seconds
             if itemDuration.isFinite, itemDuration > 0 {
                 duration = itemDuration
@@ -1340,7 +1392,7 @@ final class PlayerEngine {
     private func selectIndex(_ index: Int) {
         guard queue.tracks.indices.contains(index) else { return }
         saveProgressForCurrent(force: true)
-        staleRetryTrackId = nil
+        resetStaleRetry()
         queue.cursor = index
         persistSession()
         // Batch 33: one line per track switch (manual next/previous,
